@@ -36,9 +36,33 @@ class DnsBatchUiTest {
     private val scope = ZoneScope(AccountScope("batch-ui-connection", "batch-ui-account"), "batch-ui-zone")
     private fun click(tag: String) = compose.onNodeWithTag(tag).performScrollTo().performClick()
     private fun edit(tag: String, text: String) = compose.onNodeWithTag(tag).performScrollTo().performTextReplacement(text)
-    // These leaf tests check the batch editor contract, not Android touch routing. Invoke the
-    // visible button's accessibility action so the IME cannot move its touch target mid-click.
+    private fun hideKeyboard() {
+        compose.runOnIdle {
+            android.view.inspector.WindowInspector.getGlobalWindowViews()
+                .firstOrNull { it.hasWindowFocus() }
+                ?.let { view ->
+                    view.findFocus()?.clearFocus()
+                    view.clearFocus()
+                    if (android.os.Build.VERSION.SDK_INT >= 30) {
+                        view.windowInsetsController?.hide(android.view.WindowInsets.Type.ime())
+                    }
+                    view.context.getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+                        ?.hideSoftInputFromWindow(view.windowToken, 0)
+                }
+        }
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            compose.waitUntil(5_000) {
+                android.view.inspector.WindowInspector.getGlobalWindowViews().none {
+                    it.rootWindowInsets?.isVisible(android.view.WindowInsets.Type.ime()) == true
+                }
+            }
+        }
+        compose.waitForIdle()
+    }
+    // These leaf tests check the batch editor contract, not Android touch routing. Dismiss the
+    // IME before scrolling so imePadding() cannot shift the bottom action out of the viewport.
     private fun saveRecordEditor() {
+        hideKeyboard()
         compose.onNodeWithTag("dns-preview").performScrollTo().assertIsDisplayed().assertIsEnabled()
             .performSemanticsAction(SemanticsActions.OnClick)
     }

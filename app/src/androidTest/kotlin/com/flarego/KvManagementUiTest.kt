@@ -233,10 +233,25 @@ class KvManagementUiTest {
         for(i in 0 until root.childCount)node(root.getChild(i),predicate)?.let{return it}
         return null
     }
+    private fun clickableNode(root:android.view.accessibility.AccessibilityNodeInfo?,predicate:(android.view.accessibility.AccessibilityNodeInfo)->Boolean):android.view.accessibility.AccessibilityNodeInfo? {
+        if(root==null)return null
+        if(predicate(root)) {
+            var current:android.view.accessibility.AccessibilityNodeInfo?=root
+            while(current!=null&&!current.isClickable)current=current.parent
+            if(current!=null)return current
+        }
+        for(i in 0 until root.childCount)clickableNode(root.getChild(i),predicate)?.let{return it}
+        return null
+    }
     private fun systemClick(text:String):Boolean {
-        var n=node(automation.rootInActiveWindow){it.text?.toString()?.equals(text,true)==true||it.contentDescription?.toString()?.equals(text,true)==true}?:return false
-        while(!n.isClickable)n=n.parent?:return false
-        return n.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)
+        val clickable=clickableNode(automation.rootInActiveWindow){it.text?.toString()?.equals(text,true)==true||it.contentDescription?.toString()?.equals(text,true)==true}?:return false
+        return clickable.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)
+    }
+    private fun openDownloadsRoot() {
+        val toolbar=node(automation.rootInActiveWindow){it.viewIdResourceName?.endsWith("/toolbar")==true}
+        if(node(toolbar){it.text?.toString()?.equals("Downloads",true)==true}!=null)return
+        systemClick("Show roots")
+        systemWait("Downloads root"){systemClick("Downloads")}
     }
     private fun systemWait(message:String,condition:()->Boolean) {
         val deadline=System.nanoTime()+15_000_000_000L
@@ -244,24 +259,39 @@ class KvManagementUiTest {
         assertTrue(message,condition())
     }
     private fun pickerVisible()=automation.rootInActiveWindow?.packageName?.toString()?.contains("documentsui")==true
-    private fun cancelPicker(){automation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK);systemWait("Picker closes"){!pickerVisible()}}
+    private fun cancelPicker(){
+        for(attempt in 0 until 4){
+            if(!pickerVisible())return
+            automation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
+            val deadline=System.nanoTime()+4_000_000_000L
+            while(System.nanoTime()<deadline){if(!pickerVisible())return;Thread.sleep(100)}
+        }
+        assertTrue("Picker closes",!pickerVisible())
+    }
     private fun importPickedFixture(){
         val name="flarego-kv-source-${java.util.UUID.randomUUID()}.bin";ownedSource=name
         shell("printf '\\000\\377\\200A' > /sdcard/Download/$name")
         click("kv-new-value");input("kv-key-input","file/key");click("kv-import-value")
         systemWait("Actual OpenDocument picker is visible",::pickerVisible)
-        systemClick("Show roots");systemWait("Downloads root"){systemClick("Downloads")}
+        openDownloadsRoot()
         systemWait("Select explicit owned source"){systemClick(name)}
         waitFor{browser.content.state.value.valueReady}
         assertEquals(4L,browser.content.state.value.valueBytes);assertFalse(browser.content.state.value.textEditable)
         assertTrue(requests.none{it.method!="GET"})
     }
     @After fun cleanup(){
-        if(pickerVisible())cancelPicker()
-        ownedSource?.let{shell("rm -f /sdcard/Download/$it")}
-        ownedDirectory?.let{shell("rm -rf /sdcard/Documents/$it")}
-        compose.runOnIdle{model?.let{m->m.controller.state.value.connections.filter{it.id !in initial}.forEach(m::disconnect)}}
-        waitFor{model?.controller?.state?.value?.connections?.none{it.id !in initial}!=false}
+        var cleanupFailure:Throwable?=null
+        try {
+            if(pickerVisible())cancelPicker()
+        } catch(t:Throwable){
+            cleanupFailure=t
+        } finally {
+            ownedSource?.let{runCatching{shell("rm -f /sdcard/Download/$it")}}
+            ownedDirectory?.let{runCatching{shell("rm -rf /sdcard/Documents/$it")}}
+            compose.runOnIdle{model?.let{m->m.controller.state.value.connections.filter{it.id !in initial}.forEach(m::disconnect)}}
+            waitFor{model?.controller?.state?.value?.connections?.none{it.id !in initial}!=false}
+        }
+        cleanupFailure?.let{throw it}
     }
     @Test fun actualCreateKvFromResourceMenuChecksTargetCancelsAndConfirmsOnce() {
         assertTrue(initial.isEmpty())

@@ -242,11 +242,27 @@ class DnsFileIntegrationTest {
         val queue = java.util.concurrent.LinkedBlockingQueue<Runnable>()
         override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) { queue.add(block) }
     }
-    private fun cancelAfterIoReturn(block: suspend () -> Unit, acquired: () -> Unit) {
+    private class GatedIoDispatcher : CoroutineDispatcher() {
+        @Volatile private var paused = false
+        val pending = java.util.concurrent.LinkedBlockingQueue<Runnable>()
+        fun pause() { paused = true }
+        fun release() { paused = false }
+        override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) {
+            if (paused) pending.add(block) else Dispatchers.IO.dispatch(context, block)
+        }
+    }
+    private fun cancelAfterIoReturn(io: GatedIoDispatcher, block: suspend () -> Unit, acquired: () -> Unit) {
         val queued = QueuedDispatcher()
         val scope = CoroutineScope(SupervisorJob() + queued)
         try {
+            io.pause()
             val job = scope.launch(start = CoroutineStart.UNDISPATCHED) { block() }
+            // `withContext(io)` has deterministically suspended `job` before `ioWork` starts,
+            // eliminating the DispatchedCoroutine fast-path race where fast IO resumes inline.
+            val ioWork = io.pending.poll(5, java.util.concurrent.TimeUnit.SECONDS)
+                ?: throw AssertionError("IO did not enqueue real resource acquisition")
+            io.release()
+            Dispatchers.IO.dispatch(kotlin.coroutines.EmptyCoroutineContext, ioWork)
             val firstResume = queued.queue.poll(5, java.util.concurrent.TimeUnit.SECONDS)
                 ?: throw AssertionError("IO did not finish acquiring the real resource")
             acquired(); job.cancel(); firstResume.run()
@@ -255,25 +271,30 @@ class DnsFileIntegrationTest {
                 queued.queue.poll(100, java.util.concurrent.TimeUnit.MILLISECONDS)?.run()
             }
             assertTrue("Cancelled acquisition must finish cleanup", job.isCompleted)
-        } finally { scope.cancel() }
+        } finally {
+            io.release()
+            scope.cancel()
+        }
     }
     private fun ownedSafDescriptorCount(): Int = java.io.File("/proc/self/fd").listFiles()!!.count {
         try { android.system.Os.readlink(it.path).contains(folder) } catch (_: Exception) { false }
     }
     @Test fun cancellationBetweenOpenAndDeliveryClosesRealSafDescriptor() = runBlocking<Unit> {
         val uri = document(original)
-        DnsDocumentFiles(context).use { files ->
+        val io = GatedIoDispatcher()
+        DnsDocumentFiles(context, ioDispatcher = io).use { files ->
             val ref = files.resolveImport(uri); val before = ownedSafDescriptorCount()
-            cancelAfterIoReturn({ files.open(ref); Unit }, { assertTrue(ownedSafDescriptorCount() > before) })
+            cancelAfterIoReturn(io, { files.open(ref); Unit }, { assertTrue(ownedSafDescriptorCount() > before) })
             assertEquals("Discarded open result must not leak a descriptor", before, ownedSafDescriptorCount())
         }
         assertArrayEquals(original, contents(uri))
     }
     @Test fun cancellationBetweenBeginAndDeliveryRemovesOwnedStagingAndTarget() = runBlocking<Unit> {
         val uri = document(); val before = context.cacheDir.listFiles()!!.map { it.name }.toSet()
-        DnsDocumentFiles(context).use { files ->
+        val io = GatedIoDispatcher()
+        DnsDocumentFiles(context, ioDispatcher = io).use { files ->
             val target = files.resolveExportTarget(uri)
-            cancelAfterIoReturn({ files.beginExport(target); Unit }, {
+            cancelAfterIoReturn(io, { files.beginExport(target); Unit }, {
                 assertTrue(context.cacheDir.listFiles()!!.any { it.name !in before })
             })
             assertFalse("Cancelled undelivered transaction must remove its new target", exists(uri))

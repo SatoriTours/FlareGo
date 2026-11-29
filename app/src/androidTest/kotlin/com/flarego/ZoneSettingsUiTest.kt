@@ -27,7 +27,33 @@ class ZoneSettingsUiTest {
     @get:Rule val compose = createComposeRule()
     private val scope = ZoneScope(AccountScope("ui-settings-connection", "ui-settings-account"), "ui-settings-zone")
     private fun json(text: String) = Json.parseToJsonElement(text)
-    private fun click(tag: String) = compose.onNodeWithTag(tag).performScrollTo().performClick()
+    private fun hideKeyboard() {
+        compose.runOnIdle {
+            android.view.inspector.WindowInspector.getGlobalWindowViews()
+                .firstOrNull { it.hasWindowFocus() }
+                ?.let { view ->
+                    view.findFocus()?.clearFocus()
+                    view.clearFocus()
+                    if (android.os.Build.VERSION.SDK_INT >= 30) {
+                        view.windowInsetsController?.hide(android.view.WindowInsets.Type.ime())
+                    }
+                    view.context.getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+                        ?.hideSoftInputFromWindow(view.windowToken, 0)
+                }
+        }
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            compose.waitUntil(5_000) {
+                android.view.inspector.WindowInspector.getGlobalWindowViews().none {
+                    it.rootWindowInsets?.isVisible(android.view.WindowInsets.Type.ime()) == true
+                }
+            }
+        }
+        compose.waitForIdle()
+    }
+    private fun click(tag: String) {
+        hideKeyboard()
+        compose.onNodeWithTag(tag).performScrollTo().assertIsDisplayed().performClick()
+    }
     private fun edit(tag: String, text: String) = compose.onNodeWithTag(tag).performScrollTo().performTextReplacement(text)
     private fun select(key: ZoneSettingKey) = click("zs-key-${key.route}")
     private fun previews(h: Harness) = h.intents.filterIsInstance<ZoneSettingsPanelIntent.Preview>()
