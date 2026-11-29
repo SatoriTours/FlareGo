@@ -257,22 +257,32 @@ fun ResourcesScreen(state: AppState, query: String, open: (CloudResource) -> Uni
     selectKind: (ResourceKind) -> Unit = {}, refresh: () -> Unit = {}, more: () -> Unit = {}, selectWorkers: (com.flarego.core.ports.WorkersDirectoryMode) -> Unit = {},
     r2Content: (@Composable () -> Unit)? = null, kvContent: (@Composable () -> Unit)? = null, d1Content: (@Composable () -> Unit)? = null,
     showDirectoryTabs: Boolean = true, showAllResources: Boolean = !state.productLoading,
-    selectAllResources: () -> Unit = {}) {
+    selectAllResources: () -> Unit = {},
+    pagesContent: (@Composable () -> Unit)? = null,
+    pagesSelected: Boolean = false,
+    selectPages: () -> Unit = {},
+) {
     Column {
         if (showDirectoryTabs) DirectoryPicker(
             label = "资源类型",
             options = (if (state.productLoading) emptyList() else listOf("all" to "全部")) +
-                listOf("WORKER" to "Workers", "R2" to "R2", "KV" to "KV", "D1" to "D1"),
-            selected = if (!state.productLoading && showAllResources) "all" else state.resourceKind.name,
+                listOf("WORKER" to "Workers", "R2" to "R2", "KV" to "KV", "D1" to "D1") +
+                if (pagesContent != null) listOf("Pages" to "Pages") else emptyList(),
+            selected = if (pagesSelected) "Pages" else if (!state.productLoading && showAllResources) "all" else state.resourceKind.name,
             onSelect = { key ->
-                if (key == "all") selectAllResources()
+                if (key == "Pages") selectPages()
+                else if (key == "all") selectAllResources()
                 else ResourceKind.entries.firstOrNull { it.name == key }?.let(selectKind)
             },
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+            modifier = Modifier.padding(horizontal = if (pagesSelected) 20.dp else 16.dp, vertical = 10.dp),
             tag = "resource-type-selector",
             optionPrefix = "resource-tab",
         )
-        if (showDirectoryTabs) DirectoryHeading("当前账号", Modifier.padding(horizontal = 20.dp, vertical = 4.dp))
+        if (showDirectoryTabs && !pagesSelected) DirectoryHeading("当前账号", Modifier.padding(horizontal = 20.dp, vertical = 4.dp))
+        if (pagesSelected && pagesContent != null) {
+            Box(Modifier.weight(1f)) { pagesContent() }
+            return@Column
+        }
         if (state.productLoading && state.resourceKind.product() !in state.supportedProducts) {
             Notice("当前授权方案未支持 ${state.resourceKind.name} ${state.resourceKind.label}")
             return@Column

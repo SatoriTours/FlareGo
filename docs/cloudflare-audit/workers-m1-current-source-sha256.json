@@ -1,7 +1,7 @@
 {
   "app/src/main/kotlin/com/flarego/FlareGoViewModel.kt": {
     "previous": "06d43f5d0d2d72e5e90d418106acd49424093fce9667f0ab9985feeef6866f73",
-    "current": "1400dc256d6d354343942d0ebc0d73b7f697e55b753161d526734b8c92f1ea80"
+    "current": "572ada38c741cd0fd9feaed4c4fb305e2f52e3c85cfca2baf48b3e9a9d82c99f"
   },
   "shared-core/src/commonMain/kotlin/com/flarego/core/cloudflare/protocol/ActionPolicies.kt": {
     "previous": "2d2c7c4d72ab19fece7a4898885ea8efb9f70f7fd4d3e86135b6383442410137",
@@ -33,6 +33,6 @@
   },
   "shared-ui/src/commonMain/kotlin/com/flarego/ui/FlareGoApp.kt": {
     "previous": "bfd4304688a932c4c0341202f4b6318c596a91ec73a7a30582df36ebfbf98ff3",
-    "current": "f062aa2affb222678a8c760ed0600ef2e1c3ba6c2107c8dc9f90a114c8b650eb"
+    "current": "1efb79356a3e26e6783fe4baa7ae7c091face1a47e2a3298889d2c2c556a135e"
   }
 }

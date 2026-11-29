@@ -2,7 +2,8 @@
 
 | 入口 | 用途 |
 | --- | --- |
-| [当前交互稿：方案 A](prototype/index.html) | 原生 App 的设计基准。从总览点最近访问，或用场景入口体验 DNS、Workers、KV、R2、D1 和账单。 |
+| [当前交互稿：方案 A](prototype/index.html) | 原生 App 的设计基准。从总览点最近访问，或用场景入口体验 DNS、Workers、KV、R2、D1 和账单；Pages 入口及项目详情视觉以精修稿为准。 |
+| [Pages 部署工作区精修稿](prototype/pages-polish/index.html) | Pages 目录与项目详情的已确认视觉基准（`#directory`、`#project`、`#failure`）：顶栏搜索、浅青灰页首、白底「生产部署」「预览部署」、当前生产首行与原位展开；与旧版 Pages 卡片稿重叠时以此稿为准，不以临时预览路径作为产品入口。 |
 | [全应用页面画册](prototype/atlas/index.html) | 按对象、状态和规划查漏。画册的一个画面不等于 App 要新增一层导航；与当前交互稿重叠时，以当前稿为准。 |
 | [画册 ID ↔ 原生入口覆盖表](native-coverage.md) | 对照 134 个场景、对应真入口、验证方法及能力边界。 |
 | [旧版界面探索](index.html) · [Cloudflare 操作说明](cloudflare-operations.html) | 历史参考，不作为新版布局的优先依据。 |

@@ -189,6 +189,32 @@ class FlareGoViewModel internal constructor(
         managementPlatformOwner.requireCurrent(bundle)
         return bundle
     }
+    val pages = com.flarego.core.application.pages.PagesController(viewModelScope, System::currentTimeMillis) { connection ->
+        val account = AccountScope(connection.id, connection.accountId)
+        val revision = credentialRevision(connection.id)
+        val epoch = controllerRef.operationEpoch
+        fun checkScope() {
+            if (controllerRef.state.value.selected != connection || controllerRef.operationEpoch != epoch ||
+                credentialRevision(connection.id) != revision) {
+                throw CloudFailure(CloudFailureCode.SCOPE_MISMATCH, "当前连接已变化")
+            }
+        }
+        suspend fun currentToken(): String {
+            checkScope()
+            if (credentialKind(connection) != CredentialKind.TOKEN) {
+                throw CloudFailure(CloudFailureCode.PERMISSION_REQUIRED, "当前连接需要 API Token")
+            }
+            val token = withContext(operationDispatcher) { credentials.token(connection.id) }
+                ?: throw CloudFailure(CloudFailureCode.PERMISSION_REQUIRED, "当前连接需要 API Token")
+            checkScope()
+            return token
+        }
+        val transport = RenewingHttpTransport(::currentToken, transportForToken)
+        com.flarego.core.cloudflare.pages.CloudflarePagesReads(connection, account, HttpTransport { request ->
+            transport.execute(request).also { checkScope() }
+        })
+    }
+
     private suspend fun gateway(connection:Connection)=credentialBundle(connection).gateway
     private val sessionFactory = SessionFactory { connection ->
         if (connection.demo) DemoSession(connection)

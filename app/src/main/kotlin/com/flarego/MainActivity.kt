@@ -192,6 +192,7 @@ class MainActivity : ComponentActivity() {
                 registrar = current.registrar,
                 needsToken = current::needsTokenConfiguration,
                 upgradeToken = current::upgradeToken,
+                pagesController = current.pages,
             )
         }
     }

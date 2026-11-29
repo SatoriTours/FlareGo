@@ -41,7 +41,8 @@ Android 复验：仅在隔离的指定 PVE 用 debug 和 androidTest APK。从�
 | `jobs`, `job`, `jobdone`, `unlock` | 总览更多 → 操作记录，或对应对象任务区 | 原位展开本机回执、安全目标及只读核对；返回先收起。320dp／2× 深色与常规浅色均定点核对顶栏完整标题。手动解除仅在原产品（例如 KV/D1 支持的任务）保留，不提供跨产品万能解除。WorkerReleasesUiTest、JobsExperienceUiTest。 |
 | `preview`, `confirm`, `receipt` | 各实际写入/只读核对流程的预览、独立确认、结果 | 合并；相应产品测试。未知/部分成功不能当完成，禁止加泛化假确认页。 |
 | `error`, `loading`, `offline` | 各目录、对象与操作读状态/重试 | 合并；ProductLoadingTest、ResourceExperienceUiTest、RefreshFeedbackUiTest。离线保留已观察值，数据未提供不填零。 |
-| `pages`, `pageproject`, `pagehistory`, `pagepreview`, `pagedetail`, `analytics`, `period`, `release`, `traffic`, `events`, `rules`, `rule`, `cert`, `tunnel`, `audit` | 画册「后续规划 · 尚未上线」 | 规划，不创建生产入口。 |
+| `pages`, `pageproject`, `pagehistory`, `pagepreview`, `pagedetail` | 资源 → Pages → 项目 → 「生产部署」「预览部署」→ 行内展开 | M2 已开发，未发布；视觉以[Pages 部署工作区精修稿](prototype/pages-polish/index.html)（`#directory`、`#project`、`#failure`）为基准（顶栏搜索、浅青灰页首、当前生产首行且仅在可确认同一真实 ID 时去重历史、白底细线原位展开）。正式入口合成验证见 `WorkerReleasesUiTest#mainActivityPages*`。不读日志、不把最新失败或预览提升为生产、不探测真实流量。 |
+| `analytics`, `period`, `release`, `traffic`, `events`, `rules`, `rule`, `cert`, `tunnel`, `audit` | 画册「后续规划 · 尚未上线」 | 规划，不创建生产入口。 |
 
 仅在原生上存在而画册未单列的反查：账单旧用户来源 → `billing`；Token 浏览器失败与受限 Account ID → `discover` / `error`；R2 对象批量选择/删除 → `objects` / `confirm`；DNS 高级记录类型和过滤 → `dnsform` / `dns`；DNS 文件、R2/KV/D1 选择器各自复用 `systemfile`。边界场景只有当前明确可证的能力，不用测试夹具为产品增加入口。
 

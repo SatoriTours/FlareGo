@@ -12,6 +12,7 @@ import androidx.test.espresso.Espresso
 import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import com.flarego.core.application.operations.DnsOperationLifecycle
+import com.flarego.core.application.pages.*
 import com.flarego.core.cloudflare.*
 import com.flarego.core.model.*
 import com.flarego.core.ports.*
@@ -22,7 +23,11 @@ import com.flarego.platform.TokenVault
 import com.flarego.platform.CredentialVault
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -82,10 +87,93 @@ class WorkerReleasesUiTest {
     private var initial = emptySet<String>()
     private val testAccounts = setOf(a, b)
     @Volatile private var billingDenied = false
+    private val canonicalId = "00000001-1111-2222-3333-444444444444"
+    private val failedId = "00000002-1111-2222-3333-444444444444"
+    private val activeId = "00000003-1111-2222-3333-444444444444"
+    private val unknownId = "00000004-1111-2222-3333-444444444444"
+    private val olderProdId = "00000005-1111-2222-3333-444444444444"
+    @Volatile private var pagesStatus = 200
+    @Volatile private var mismatch = false
+    private var delayedPreview: CompletableDeferred<Unit>? = null
+    private val oldPreviewStarted = CompletableDeferred<Unit>()
+    private val oldPreviewReturned = CompletableDeferred<Unit>()
+
+    private val scrollProjects = (1..10).associate { index ->
+        "scroll-site-${index.toString().padStart(2, '0')}" to "12345678-1111-2222-3333-${index.toString().padStart(12, '0')}"
+    }
+    private var longPagesDirectory = false
+
+    private suspend fun pagesResponse(r: HttpRequest, isB: Boolean): HttpResponse {
+        fun result(body: String, info: String = "") =
+            HttpResponse(200, """{"success":true,"result":$body$info}""")
+        fun deployment(id: String, env: String, modifiedOn: String? = "2026-11-21T14:32:00Z", latest: String = "") =
+            """{"id":"$id","project_name":"docs-site","environment":"$env"${modifiedOn?.let { ""","modified_on":"$it"""" } ?: ""}$latest,
+              "deployment_trigger":{"metadata":{"commit_hash":"abcdef0123456789","commit_message":"synthetic-private-message"}},
+              "env_vars":{"SECRET":{"value":"synthetic-private-value"}}}"""
+        val ok = deployment(canonicalId, "production", "2026-11-21T14:32:00Z", ""","latest_stage":{"name":"deploy","status":"success"}""")
+        val failed = deployment(failedId, "production", "2026-11-21T15:20:00Z", ""","latest_stage":{"name":"build","status":"failure"}""")
+        val olderProd = deployment(olderProdId, "production", "2026-11-20T09:10:00Z", ""","latest_stage":{"name":"deploy","status":"success"}""")
+        val preview = deployment(activeId, "preview", "2026-11-21T15:40:00Z", ""","latest_stage":{"name":"build","status":"active"}""")
+        val unknown = deployment(unknownId, "preview", modifiedOn = null)
+        val path = r.path.substringAfter("/pages/projects")
+        if (isB) {
+            check(path == "?page=1&per_page=10")
+            return result("[]")
+        }
+        if (pagesStatus != 200) return HttpResponse(pagesStatus, "synthetic-private-error")
+        if (longPagesDirectory) {
+            fun project(name: String, id: String) = """{"name":"$name","id":"$id","canonical_deployment":null}"""
+            val name = path.substringBefore("/deployments").removePrefix("/")
+            return when {
+                path == "?page=1&per_page=10" ->
+                    result(scrollProjects.entries.joinToString(",", "[", "]") { (key, id) -> project(key, id) },
+                        ""","result_info":{"page":1,"total_pages":1}""")
+                name in scrollProjects && path == "/$name" -> result(project(name, scrollProjects.getValue(name)))
+                name in scrollProjects && path in listOf(
+                    "/$name/deployments?env=production&page=1&per_page=10",
+                    "/$name/deployments?env=preview&page=1&per_page=10",
+                ) -> result("[]")
+                else -> error("Unexpected Pages scroll fixture request")
+            }
+        }
+        return when (path) {
+            "?page=1&per_page=10" -> result("""[{"name":"docs-site"}]""",
+                ""","result_info":{"page":1,"total_pages":2}""")
+            "?page=2&per_page=10" -> result("""[{"name":"empty-site"}]""",
+                ""","result_info":{"page":2,"total_pages":2}""")
+            "/docs-site" -> result(if (mismatch) """{"name":"docs-site","canonical_deployment":$preview,"latest_deployment":$failed}"""
+                else """{"name":"docs-site","canonical_deployment":$ok,"latest_deployment":$failed}""")
+            "/empty-site" -> result("""{"name":"empty-site","canonical_deployment":null}""")
+            "/empty-site/deployments?env=production&page=1&per_page=10",
+            "/empty-site/deployments?env=preview&page=1&per_page=10" -> result("[]")
+            "/docs-site/deployments?env=production&page=1&per_page=10" ->
+                result("[$failed,$ok]", ""","result_info":{"page":1,"total_pages":2}""")
+            "/docs-site/deployments?env=production&page=2&per_page=10" ->
+                result("[$olderProd]", ""","result_info":{"page":2,"total_pages":2}""")
+            "/docs-site/deployments?env=preview&page=1&per_page=10" -> {
+                delayedPreview?.let { release ->
+                    withContext(NonCancellable) {
+                        oldPreviewStarted.complete(Unit)
+                        release.await()
+                        oldPreviewReturned.complete(Unit)
+                    }
+                }
+                result(if (mismatch) "[$failed]" else "[$preview]", ""","result_info":{"page":1,"total_pages":2}""")
+            }
+            "/docs-site/deployments?env=preview&page=2&per_page=10" ->
+                result("[$unknown]", ""","result_info":{"page":2,"total_pages":2}""")
+            else -> error("Unexpected Pages request")
+        }
+    }
+
     private fun transport(token: String) = HttpTransport { r ->
         requests += r
         check(r.method == "GET") { "Unexpected write in a read-only path" }
         val isB = "/accounts/$b/" in r.path
+        if ("/pages/projects" in r.path) {
+            check(token == if (isB) "synthetic-m1-b" else "synthetic-m1-a")
+            return@HttpTransport pagesResponse(r, isB)
+        }
         val result = when {
             r.path == "/user/tokens/verify" -> {
                 val id = if (token == "synthetic-m1-a") "a".repeat(32) else "e".repeat(32)
@@ -417,6 +505,233 @@ class WorkerReleasesUiTest {
                 it(layouts)
             }
         assertTrue("页首不得截断：$title", layouts.isNotEmpty() && layouts.none { it.hasVisualOverflow })
+    }
+
+    private fun openPages(secondAccount: Boolean = false): PagesController {
+        val m = checkNotNull(model)
+        assertTrue(initial.isEmpty())
+        if (secondAccount) {
+            compose.runOnIdle { m.viewModelScope.launch { m.connect(accountB, b, "synthetic-m1-b") } }
+            compose.waitUntil(12_000) { m.controller.state.value.selected?.accountId == b }
+        }
+        compose.runOnIdle { m.viewModelScope.launch { m.connect(accountA, a, "synthetic-m1-a") } }
+        compose.waitUntil(12_000) { m.controller.state.value.selected?.accountId == a }
+        compose.onNodeWithTag("nav-resources").performClick()
+        compose.onNodeWithTag("resource-type-selector").performClick()
+        compose.onNodeWithTag("resource-tab-Pages").assertIsDisplayed().performClick()
+        compose.waitUntil(12_000) {
+            val list = m.pages.state.value.projects
+            list.observedAtMs != null || list.problem != null
+        }
+        return m.pages
+    }
+
+    private fun pagesNode(matcher: SemanticsMatcher): SemanticsNodeInteraction {
+        compose.onNodeWithTag("pages-workspace").performScrollToNode(matcher)
+        return compose.onNode(matcher).assertIsDisplayed()
+    }
+
+    @Test fun mainActivityPagesRestoresScrolledDirectoryViewportOnBack() {
+        longPagesDirectory = true
+        val pages = openPages()
+        assertEquals(scrollProjects.keys.toList(), pages.state.value.projects.value)
+        val list = compose.onNodeWithTag("pages-workspace")
+        val axis = list.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange]
+        val top = axis.value()
+        assertEquals(0f, top)
+        assertTrue("fixture must exceed one viewport", axis.maxValue() > top)
+        fun visibleProjects(): List<Pair<String, Float>> {
+            val viewport = list.fetchSemanticsNode().boundsInRoot
+            return scrollProjects.keys.mapNotNull { project ->
+                val node = compose.onAllNodesWithTag("pages-project-$project").fetchSemanticsNodes().singleOrNull()
+                    ?: return@mapNotNull null
+                val bounds = node.boundsInRoot
+                // Take fully visible anchors instead of clipped bounds at the viewport edge.
+                if (bounds.height != node.size.height.toFloat() || bounds.top <= viewport.top || bounds.bottom > viewport.bottom)
+                    return@mapNotNull null
+                project to (bounds.top - viewport.top)
+            }.sortedBy { it.second }
+        }
+        val initiallyVisible = visibleProjects().map { it.first }.toSet()
+        assertTrue(initiallyVisible.isNotEmpty())
+        list.performTouchInput { swipeUp() }
+        val scrolled = axis.value()
+        assertTrue("a real swipe must move away from the top", scrolled > top)
+        val before = visibleProjects()
+        val anchor = before.first()
+        val target = before.last { (project, _) -> project !in initiallyVisible }
+        assertTrue("anchor must have a nonzero viewport-relative Y", anchor.second > 0f)
+
+        compose.onNodeWithTag("pages-project-${target.first}").assertIsDisplayed().performTouchInput { click() }
+        compose.waitUntil(12_000) {
+            val state = pages.state.value
+            state.project == target.first && state.canonical.value == PagesProduction.None &&
+                state.production.value?.isEmpty() == true && state.previews.value?.isEmpty() == true
+        }
+        compose.onNodeWithText(target.first).assertIsDisplayed()
+        compose.onNodeWithContentDescription("返回").assertIsDisplayed().performTouchInput { click() }
+        assertNull(pages.state.value.project)
+
+        // Until the comparison, observe only: no finder that scrolls to the anchor/document.
+        val restored = visibleProjects().firstOrNull()
+        assertNotNull("directory must restore its first fully visible project", restored)
+        assertEquals("directory first fully visible project", anchor.first, restored!!.first)
+        assertTrue("directory must not have returned to the top",
+            list.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value() > top)
+        // Semantics bounds are backed by integer-pixel placement; allow at most one pixel for rounding.
+        assertEquals("same viewport offset in physical pixels", anchor.second, restored.second, 1f)
+        assertTrue(requests.any { it.method == "GET" && it.path.endsWith("/pages/projects/${target.first}") })
+        instrumentation.addResults(Bundle().apply {
+            putString("pages-scroll-restore", "target=${target.first}; anchor=${anchor.first}; yBefore=${anchor.second}px; yAfter=${restored.second}px")
+        })
+    }
+
+    @Test fun mainActivityPagesUsesCanonicalProductionAndExpandsReadOnlyDeployments() {
+        val pages = openPages()
+        assertRootTitleFits("资源")
+        compose.onNodeWithTag("pages-filter").assertDoesNotExist()
+        pagesNode(hasText("Pages 项目"))
+        pagesNode(hasText("加载更多项目")).performClick()
+        compose.waitUntil(12_000) { pages.state.value.projects.value == listOf("docs-site", "empty-site") }
+        capture("pages-directory", wholeWindow = true)
+        compose.onNodeWithContentDescription("搜索").assertIsDisplayed().performClick()
+        compose.onNodeWithTag("search-field").assertIsDisplayed().performTextInput("docs")
+        Espresso.closeSoftKeyboard()
+        compose.onNodeWithTag("pages-project-empty-site").assertDoesNotExist()
+        pagesNode(hasTestTag("pages-project-docs-site")).performClick()
+        compose.waitUntil(12_000) { pages.state.value.previews.value != null && pages.state.value.production.value != null &&
+            pages.state.value.canonical.value != null }
+        assertEquals(canonicalId, (pages.state.value.canonical.value as PagesProduction.Canonical).deployment.id)
+        assertEquals(listOf(PagesStatus.FAILURE, PagesStatus.SUCCESS), pages.state.value.production.value!!.map { it.status })
+        assertEquals(PagesStatus.ACTIVE, pages.state.value.previews.value!!.single().status)
+
+        // Masthead and two white-surface sections match the confirmed polish baseline.
+        compose.onNodeWithText("Pages 项目").assertIsDisplayed()
+        compose.onNodeWithTag("pages-project-title").assertIsDisplayed().assertTextEquals("docs-site")
+        pagesNode(hasText("生产部署"))
+        compose.onNodeWithText("当前生产 · 部署成功", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("部署 00000001", substring = true).assertDoesNotExist()
+
+        // Current production is the first row of 生产部署; duplicate canonical ID is deduplicated from history.
+        val canonicalRow = pagesNode(hasTestTag("pages-deployment-canonical"))
+        canonicalRow.assert(hasText("当前生产") and hasText("11/21 14:32"))
+        compose.onNodeWithTag("pages-deployment-production:$canonicalId").assertDoesNotExist()
+        val failedRow = pagesNode(hasTestTag("pages-deployment-production:$failedId"))
+        failedRow.assert(hasText("构建失败") and hasText("11/21 15:20"))
+        assertTrue(
+            "当前生产必须在生产部署第一行",
+            canonicalRow.getUnclippedBoundsInRoot().bottom <= failedRow.getUnclippedBoundsInRoot().top + 2.dp,
+        )
+        assertTrue("当前生产触控高度不得小于 48dp", (canonicalRow.getUnclippedBoundsInRoot().bottom - canonicalRow.getUnclippedBoundsInRoot().top).value >= 48f)
+        assertTrue("失败行触控高度不得小于 48dp", (failedRow.getUnclippedBoundsInRoot().bottom - failedRow.getUnclippedBoundsInRoot().top).value >= 48f)
+
+        // Traffic disclaimer, ID, commit, and read time live inside expansion, not cluttering the summary.
+        compose.onNodeWithText("未探测实际流量", substring = true).assertDoesNotExist()
+        compose.onNodeWithText(canonicalId, substring = true).assertDoesNotExist()
+        capture("pages-production", wholeWindow = true)
+
+        // Expand current production inline.
+        canonicalRow.performClick()
+        pagesNode(hasTestTag("pages-detail-canonical"))
+        pagesNode(hasText("未探测实际流量", substring = true))
+        pagesNode(hasText(canonicalId))
+        pagesNode(hasText("abcdef0123456789"))
+        pagesNode(hasText("读取时间"))
+        capture("pages-canonical-detail", wholeWindow = true)
+
+        // Tapping failed row expands it inline (collapsing canonical) and surfaces stage + missing reason first.
+        pagesNode(hasTestTag("pages-deployment-production:$failedId")).performClick()
+        compose.onNodeWithTag("pages-detail-canonical").assertDoesNotExist()
+        pagesNode(hasTestTag("pages-detail-production:$failedId"))
+        pagesNode(hasText("未提供失败原因", substring = true))
+        pagesNode(hasText("失败阶段"))
+        pagesNode(hasText("构建"))
+        pagesNode(hasText("2026-11-21 15:20 UTC"))
+        pagesNode(hasText(failedId))
+        compose.onNodeWithText("synthetic-private-message", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("synthetic-private-value", substring = true).assertDoesNotExist()
+        capture("pages-failed-detail", wholeWindow = true)
+
+        // First back collapses expanded deployment without leaving the project.
+        compose.onNodeWithContentDescription("返回").performClick()
+        assertNull(pages.state.value.expanded)
+        assertEquals("docs-site", pages.state.value.project)
+
+        // More production history pagination remains reachable even with canonical deduplicated.
+        pagesNode(hasText("加载更多生产部署")).performClick()
+        compose.waitUntil(12_000) { pages.state.value.production.value?.size == 3 }
+        pagesNode(hasTestTag("pages-deployment-production:$olderProdId")).assert(hasText("部署成功") and hasText("11/20 09:10"))
+
+        // Preview section with pagination and honest unknown time.
+        pagesNode(hasText("预览部署"))
+        pagesNode(hasTestTag("pages-deployment-preview:$activeId")).assert(hasText("构建中") and hasText("11/21 15:40"))
+        pagesNode(hasText("加载更多预览部署")).performClick()
+        compose.waitUntil(12_000) { pages.state.value.previews.value?.size == 2 }
+        assertEquals(listOf(PagesStatus.ACTIVE, PagesStatus.UNKNOWN), pages.state.value.previews.value!!.map { it.status })
+        pagesNode(hasTestTag("pages-deployment-preview:$unknownId")).assert(hasText("状态未知") and hasText("时间未知"))
+        capture("pages-previews", wholeWindow = true)
+
+        // Second back returns to Pages directory with top-bar search filter preserved.
+        compose.onNodeWithContentDescription("返回").performClick()
+        compose.onNodeWithTag("search-field").assertIsDisplayed().assertTextContains("docs")
+        compose.onNodeWithTag("pages-project-empty-site").assertDoesNotExist()
+        compose.onNodeWithContentDescription("取消搜索").performClick()
+        compose.onNodeWithTag("search-field").assertDoesNotExist()
+        pagesNode(hasTestTag("pages-project-empty-site")).performClick()
+        compose.waitUntil(12_000) { pages.state.value.canonical.value == PagesProduction.None &&
+            pages.state.value.production.value?.isEmpty() == true && pages.state.value.previews.value?.isEmpty() == true }
+        pagesNode(hasText("尚无生产部署"))
+        pagesNode(hasText("暂无预览记录"))
+        capture("pages-empty", wholeWindow = true)
+        assertTrue(requests.filter { "/pages/" in it.path }.all { it.method == "GET" && "/logs" !in it.path })
+    }
+
+    @Test fun mainActivityPagesSeparatesErrorsAndRefusesMixedEnvironment() {
+        pagesStatus = 403
+        val pages = openPages()
+        pagesNode(hasText("权限不足（Cloudflare 拒绝读取）"))
+        compose.onNodeWithText("此账号暂无 Pages 项目").assertDoesNotExist()
+        pagesStatus = 503
+        pagesNode(hasText("刷新项目")).performClick()
+        compose.waitUntil(12_000) { pages.state.value.projects.problem == PagesProblem.FAILED }
+        pagesNode(hasText("读取失败"))
+        compose.onNodeWithText("synthetic-private-error", substring = true).assertDoesNotExist()
+        pagesStatus = 200
+        mismatch = true
+        pagesNode(hasText("刷新项目")).performClick()
+        compose.waitUntil(12_000) { pages.state.value.projects.value != null }
+        pagesNode(hasTestTag("pages-project-docs-site")).performClick()
+        compose.waitUntil(12_000) { pages.state.value.canonical.value == PagesProduction.Unconfirmed &&
+            pages.state.value.production.value != null && pages.state.value.previews.problem == PagesProblem.FAILED }
+        pagesNode(hasText("未能确认当前生产部署"))
+        compose.onNodeWithText("尚无生产部署").assertDoesNotExist()
+        assertNull(pages.state.value.previews.value)
+        compose.onNodeWithTag("pages-deployment-canonical").assertDoesNotExist()
+        // When canonical is unconfirmed, production history must NOT be deduplicated or promoted to current.
+        pagesNode(hasTestTag("pages-deployment-production:$failedId"))
+        pagesNode(hasTestTag("pages-deployment-production:$canonicalId"))
+    }
+
+    @Test fun mainActivityPagesDropsLatePreviewWhenAccountChanges() {
+        val release = CompletableDeferred<Unit>()
+        delayedPreview = release
+        try {
+            val pages = openPages(secondAccount = true)
+            pagesNode(hasTestTag("pages-project-docs-site")).performClick()
+            compose.waitUntil(12_000) { oldPreviewStarted.isCompleted }
+            compose.onNodeWithContentDescription("切换云账号").performClick()
+            compose.onNodeWithText(accountB).performClick()
+            pagesNode(hasText("此账号暂无 Pages 项目"))
+            release.complete(Unit)
+            compose.waitUntil(12_000) { oldPreviewReturned.isCompleted }
+            compose.waitForIdle()
+            assertEquals(b, pages.state.value.owner?.accountId)
+            assertNull(pages.state.value.project)
+            assertNull(pages.state.value.previews.value)
+            compose.onNodeWithText("docs-site").assertDoesNotExist()
+        } finally {
+            release.complete(Unit)
+        }
     }
 
     @Test fun mainActivityConnectsFromSetupAfterExplicitAccountChoice() {

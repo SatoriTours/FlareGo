@@ -1,5 +1,6 @@
 package com.flarego.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -13,6 +14,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -96,6 +98,7 @@ fun FlareGoApp(
     /** True for a legacy OAuth record: it keeps its row and must be reconfigured with a Token. */
     needsToken: (Connection) -> Boolean = { false },
     upgradeToken: ((Connection, Set<ReadTarget>) -> Unit)? = null,
+    pagesController: com.flarego.core.application.pages.PagesController? = null,
 ) {
     val state by controller.state.collectAsState()
     val account = state.selected?.let { AccountScope(it.id, it.accountId) }
@@ -155,15 +158,21 @@ fun FlareGoApp(
     val feedback = remember { SnackbarHostState() }
     val jobDetails = remember(account, state.page) { mutableStateOf<String?>(null) }
     var homeBucket by rememberSaveable(account?.connectionId, account?.accountId) { mutableStateOf<String?>(null) }
-    val r2Selected = state.page == Page.RESOURCES && state.resourceKind == ResourceKind.R2
+    var pagesSelected by rememberSaveable { mutableStateOf(false) }
+    val pagesActive = pagesSelected && pagesController != null && state.page == Page.RESOURCES &&
+        state.selected?.demo == false
+    val pagesOwner = state.selected.takeIf { pagesActive }
+    val pagesState = pagesController?.state?.collectAsState()?.value?.takeIf { it.owner == pagesOwner && it.epoch == controller.operationEpoch && pagesActive }
+    LaunchedEffect(pagesController, pagesOwner, controller.operationEpoch) { pagesController?.bind(pagesOwner, controller.operationEpoch) }
+    val r2Selected = !pagesActive && state.page == Page.RESOURCES && state.resourceKind == ResourceKind.R2
     val r2State = r2Browser?.state?.collectAsState()?.value?.takeIf { r2Selected && it.context?.account == account }
     val r2Config = r2Browser?.configuration?.state?.collectAsState()?.value?.takeIf { r2State != null }
     val r2C = r2Browser?.c?.state?.collectAsState()?.value?.takeIf { r2State != null }
     val kvState = kvBrowser?.state?.collectAsState()?.value?.takeIf {
-        state.page == Page.RESOURCES && state.resourceKind == ResourceKind.KV && it.context?.account == account
+        !pagesActive && state.page == Page.RESOURCES && state.resourceKind == ResourceKind.KV && it.context?.account == account
     }
     val d1State = d1Browser?.state?.collectAsState()?.value?.takeIf {
-        state.page == Page.RESOURCES && state.resourceKind == ResourceKind.D1 && it.context?.account == account
+        !pagesActive && state.page == Page.RESOURCES && state.resourceKind == ResourceKind.D1 && it.context?.account == account
     }
     var createTarget by remember(account, state.page) { mutableStateOf<ResourceKind?>(null) }
     LaunchedEffect(createTarget, d1State?.context, kvState?.context, r2State?.context) {
@@ -197,9 +206,13 @@ fun FlareGoApp(
     }
     // The Registrar page owns its own search field; rebinding also drops any stale result.
     LaunchedEffect(registrar, account) { registrar?.bind(account) }
-    val searchKey = state.page to state.resourceKind.takeIf { state.page == Page.RESOURCES }
-    val searchFlags = remember(account) { mutableMapOf<Pair<Page, ResourceKind?>, MutableState<Boolean>>() }
-    val searchQueries = remember(account) { mutableMapOf<Pair<Page, ResourceKind?>, MutableState<String>>() }
+    val searchKey = Triple(
+        state.page,
+        state.resourceKind.takeIf { state.page == Page.RESOURCES && !pagesActive },
+        pagesActive,
+    )
+    val searchFlags = remember(account) { mutableMapOf<Triple<Page, ResourceKind?, Boolean>, MutableState<Boolean>>() }
+    val searchQueries = remember(account) { mutableMapOf<Triple<Page, ResourceKind?, Boolean>, MutableState<String>>() }
     var searchOpen by searchFlags.getOrPut(searchKey) { mutableStateOf(false) }
     var query by searchQueries.getOrPut(searchKey) { mutableStateOf("") }
     val keyboard = LocalSoftwareKeyboardController.current
@@ -245,7 +258,7 @@ fun FlareGoApp(
         }
     val zoneEditing = management != null && state.page in setOf(Page.DOMAINS, Page.DNS) &&
         (zonePageState.editorMode != null || zonePageState.preparedChange != null)
-    val nestedResource = (r2Selected && createTarget == ResourceKind.R2) || r2Object != null || bucketRequested != null || r2Config?.open == true || r2C?.open == true ||
+    val nestedResource = pagesState?.project != null || (r2Selected && createTarget == ResourceKind.R2) || r2Object != null || bucketRequested != null || r2Config?.open == true || r2C?.open == true ||
         r2State?.preview != null || r2State?.buckets?.pendingDeleteName != null || r2State?.buckets?.editingBucketName != null ||
         kvState?.namespace != null || kvState?.editor != null || d1State?.database != null || d1State?.editor != null
     val detail = state.page in setOf(Page.DNS, Page.BUY, Page.RESOURCE, Page.JOBS) || managementZone != null || zoneEditing || nestedResource
@@ -270,6 +283,7 @@ fun FlareGoApp(
     fun navigateBack() {
         keyboard?.hide()
         focusManager.clearFocus()
+        if (pagesActive && pagesController?.back() == true) return
         if (r2Selected && r2Browser != null && (r2State != null || bucketRequested != null)) {
             val leaveBucket = {
                 homeBucket = null
@@ -440,13 +454,18 @@ fun FlareGoApp(
                 }
             },
         ) {
+            val pagesProjectDetail = pagesActive && pagesState?.project != null
             Scaffold(
-                containerColor = if (designRoot) directoryBackground() else MaterialTheme.colorScheme.background,
+                containerColor = when {
+                    pagesActive -> com.flarego.ui.pages.pagesCanvasColor()
+                    designRoot -> directoryBackground()
+                    else -> MaterialTheme.colorScheme.background
+                },
                 contentColor = MaterialTheme.colorScheme.onBackground,
                 snackbarHost = { SnackbarHost(feedback) },
                 topBar = {
                     val jobsToolbar = state.page == Page.JOBS
-                    val stackIdentity = (designRoot || jobsToolbar) && LocalDensity.current.fontScale >= 1.5f
+                    val stackIdentity = (designRoot || jobsToolbar || pagesProjectDetail) && LocalDensity.current.fontScale >= 1.5f
                     val identity: @Composable () -> Unit = {
                         val canSwitch = state.connections.size > 1
                         val accentIdentity = canSwitch && state.page == Page.OVERVIEW
@@ -486,7 +505,7 @@ fun FlareGoApp(
                         }
                     }
                     Column(
-                        Modifier.background(if (state.page == Page.OVERVIEW || designRoot) homeHeaderColor() else MaterialTheme.colorScheme.background)
+                        Modifier.background(if (state.page == Page.OVERVIEW || designRoot || pagesProjectDetail) homeHeaderColor() else MaterialTheme.colorScheme.background)
                             .statusBarsPadding()
                     ) {
                         if (stackIdentity) {
@@ -495,7 +514,82 @@ fun FlareGoApp(
                                 identity()
                             }
                         }
-                        Row(
+                        if (pagesProjectDetail) {
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .padding(start = 8.dp, end = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = ::navigateBack)
+                                        .padding(horizontal = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        Icons.AutoMirrored.Filled.ArrowBack,
+                                        "返回",
+                                        modifier = Modifier.size(18.dp),
+                                        tint = com.flarego.ui.pages.pagesMastBackColor(),
+                                    )
+                                    Text(
+                                        "Pages 项目",
+                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                        color = com.flarego.ui.pages.pagesMastBackColor(),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Spacer(Modifier.weight(1f))
+                                if (!stackIdentity) identity()
+                                if (updateState?.available != null)
+                                    IconButton(
+                                        onClick = { controller.navigate(Page.ACCOUNTS) },
+                                        modifier = Modifier.size(48.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Default.SystemUpdate,
+                                            "发现应用更新",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    }
+                            }
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .padding(start = 20.dp, end = 20.dp, top = 2.dp, bottom = 16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(11.dp),
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(9.dp),
+                                    color = com.flarego.ui.pages.pagesProjectMarkBackground(),
+                                    border = BorderStroke(1.dp, com.flarego.ui.pages.pagesProjectMarkBorder()),
+                                ) {
+                                    Box(Modifier.size(34.dp), contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            Icons.Outlined.Description,
+                                            null,
+                                            modifier = Modifier.size(18.dp),
+                                            tint = com.flarego.ui.pages.pagesProjectMarkIconColor(),
+                                        )
+                                    }
+                                }
+                                val largeTitle = LocalDensity.current.fontScale >= 1.5f
+                                Text(
+                                    pagesState?.project.orEmpty(),
+                                    modifier = Modifier.weight(1f).testTag("pages-project-title"),
+                                    style = (if (largeTitle) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.headlineLarge)
+                                        .copy(fontWeight = FontWeight.Bold),
+                                    color = com.flarego.ui.pages.pagesInkColor(),
+                                    maxLines = if (largeTitle) Int.MAX_VALUE else 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        } else Row(
                             Modifier.fillMaxWidth()
                                 .heightIn(min = 56.dp)
                                 .padding(end = 8.dp),
@@ -504,7 +598,7 @@ fun FlareGoApp(
                             if (detail)
                                 IconButton(
                                     onClick = ::navigateBack,
-                                    modifier = Modifier.size(if (workerRelease != null || jobsToolbar) 48.dp else 44.dp),
+                                    modifier = Modifier.size(if (workerRelease != null || jobsToolbar || pagesActive) 48.dp else 44.dp),
                                 ) {
                                     Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", modifier = Modifier.size(20.dp))
                                 }
@@ -513,7 +607,7 @@ fun FlareGoApp(
                                     Page.DNS -> state.domain?.name ?: state.page.title
                                     Page.DOMAINS -> managementZone?.name ?: state.page.title
                                     Page.RESOURCE -> workerRelease?.toolbarTitle(compactWorkerName) ?: state.resource?.name ?: state.page.title
-                                    Page.RESOURCES -> r2Object?.bucket ?: bucketRequested ?: kvState?.namespace?.title ?: d1State?.database?.name ?: "资源"
+                                    Page.RESOURCES -> pagesState?.project ?: r2Object?.bucket ?: bucketRequested ?: kvState?.namespace?.title ?: d1State?.database?.name ?: "资源"
                                     Page.BILLING -> "账单"
                                     Page.ACCOUNTS -> "账号"
                                     else -> state.page.title
@@ -529,7 +623,7 @@ fun FlareGoApp(
                                     state.page == Page.OVERVIEW || designRoot -> MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.Bold)
                                     else -> MaterialTheme.typography.headlineSmall
                                 },
-                                maxLines = if (workerRelease != null || jobsToolbar) Int.MAX_VALUE else 1,
+                                maxLines = if (workerRelease != null || jobsToolbar) Int.MAX_VALUE else if (pagesState?.project != null) 2 else 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                             if (!stackIdentity) identity()
@@ -540,7 +634,7 @@ fun FlareGoApp(
                                             closeSearch()
                                         } else searchOpen = true
                                     },
-                                    modifier = Modifier.size(if (jobsToolbar) 48.dp else 44.dp),
+                                    modifier = Modifier.size(if (jobsToolbar || pagesActive) 48.dp else 44.dp),
                                 ) {
                                     Icon(
                                         if (searchOpen) Icons.Default.Close
@@ -561,7 +655,7 @@ fun FlareGoApp(
                                     }, modifier = Modifier.size(44.dp).testTag("zone-create")) {
                                         Icon(Icons.Default.Add, if (management != null) "创建 Cloudflare Zone" else "购买域名", modifier = Modifier.size(20.dp))
                                     }
-                                Page.RESOURCES -> if (!nestedResource && state.resourceKind.product() in state.supportedProducts)
+                                Page.RESOURCES -> if (!pagesActive && !nestedResource && state.resourceKind.product() in state.supportedProducts)
                                     IconButton(onClick = { dialog = DialogState.Create }, modifier = Modifier.size(48.dp)) {
                                         Icon(Icons.Default.Add, "创建资源", modifier = Modifier.size(20.dp))
                                     }
@@ -670,7 +764,7 @@ fun FlareGoApp(
                         }
                         if (!detail && state.selected != null &&
                             state.page in setOf(Page.DOMAINS, Page.RESOURCES, Page.BILLING) &&
-                            !(state.page == Page.RESOURCES && (r2State != null || kvState != null || d1State != null))) {
+                            !(state.page == Page.RESOURCES && (r2State != null || kvState != null || d1State != null || pagesActive))) {
                             ReadStatus(currentObservedAtMs, isCurrentFromCache, isCurrentPageLoading)
                         }
                         if (searchOpen && searchEnabled)
@@ -679,10 +773,11 @@ fun FlareGoApp(
                                 { if (d1State != null) d1Browser?.filterName(it) else query = it },
                                 placeholder = {
                                     Text(
-                                        when (state.page) {
-                                            Page.DOMAINS -> "搜索域名"
-                                            Page.DNS -> "搜索记录名称或内容"
-                                            Page.JOBS -> "搜索操作"
+                                        when {
+                                            state.page == Page.DOMAINS -> "搜索域名"
+                                            state.page == Page.DNS -> "搜索记录名称或内容"
+                                            state.page == Page.JOBS -> "搜索操作"
+                                            pagesActive -> "搜索项目名称"
                                             else -> "搜索资源名称"
                                         }
                                     )
@@ -769,12 +864,13 @@ fun FlareGoApp(
                                     controller::navigate,
                                     { dialog = DialogState.Create },
                                     controller::refreshAllProducts,
-                                    openResource = { kind -> showAllResources = false; controller.selectResourceKind(kind); controller.navigate(Page.RESOURCES) },
+                                    openResource = { kind -> pagesSelected = false; showAllResources = false; controller.selectResourceKind(kind); controller.navigate(Page.RESOURCES) },
                                     upgrade = openUpgrade,
                                     openRecent = { visit ->
                                         val resource = (visit as? RecentVisit.Resource)?.resource
                                         if (resource?.kind == ResourceKind.R2 && r2Browser != null && visit in state.recent) {
                                             homeBucket = resource.name
+                                            pagesSelected = false
                                             controller.selectResourceKind(ResourceKind.R2)
                                             controller.navigate(Page.RESOURCES)
                                         } else controller.openRecent(visit, managedZones = management != null)
@@ -825,7 +921,7 @@ fun FlareGoApp(
                             }
                             Page.RESOURCES ->
                                 ResourcesScreen(state, searchQuery, controller::openResource,
-                                    { kind -> showAllResources = false; controller.selectResourceKind(kind) }, controller::refresh, {controller.loadMore(state.resourceKind.product())}, controller::selectWorkersMode,
+                                    { kind -> pagesSelected = false; showAllResources = false; controller.selectResourceKind(kind) }, controller::refresh, {controller.loadMore(state.resourceKind.product())}, controller::selectWorkersMode,
                                     r2Content = r2Browser?.let { browser -> ({
                                         com.flarego.ui.r2.R2BrowserHost(browser, account, drawer.isClosed && dialog == null,
                                             ::navigateBack, searchQuery, openingRecent = bucketRequested != null,
@@ -838,7 +934,15 @@ fun FlareGoApp(
                                         com.flarego.ui.d1.D1BrowserHost(browser, account, drawer.isClosed && dialog == null, showDirectorySearch = false)
                                     }) },
                                     showDirectoryTabs = !nestedResource, showAllResources = showAllResources,
-                                    selectAllResources = { showAllResources = true },
+                                    selectAllResources = { pagesSelected = false; showAllResources = true },
+                                    pagesContent = pagesController?.takeIf { state.selected?.demo == false }?.let { pages -> ({
+                                        val snapshot = pagesState
+                                        if (snapshot != null) key(snapshot.owner?.id, snapshot.owner?.accountId) {
+                                            com.flarego.ui.pages.PagesWorkspace(pages, snapshot, searchQuery)
+                                        }
+                                    }) },
+                                    pagesSelected = pagesActive,
+                                    selectPages = { keyboard?.hide(); pagesSelected = true },
                                 )
                             Page.DNS -> if (management != null && managementZone == null) {
                                 val domain = state.domain

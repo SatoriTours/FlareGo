@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pages · 部署工作区精修 | FlareGo</title>
+<style>
+:root{--ink:#162d25;--muted:#586a60;--line:#e2e9e2;--accent:#008354;--paper:#fff;--mast:#e6f0e8;--site:#eef1eb}
+*{box-sizing:border-box}body{margin:0;background:var(--site);color:var(--ink);font:15px/1.45 system-ui,sans-serif}button,input,select{font:inherit;color:inherit}a{color:inherit;text-decoration:none}button,summary{cursor:pointer}summary{list-style:none}summary::-webkit-details-marker{display:none}a:focus-visible,button:focus-visible,summary:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}[hidden]{display:none!important}
+.layout{display:grid;grid-template-columns:minmax(320px,390px) 202px;gap:36px;justify-content:center;margin:24px auto;padding:0 14px}.phone{display:flex;flex-direction:column;height:min(844px,calc(100dvh - 48px));min-height:520px;background:var(--paper);border:1px solid #d4e1d5;border-radius:26px;overflow:hidden}.system,header{background:var(--mast)}.system{display:flex;justify-content:space-between;padding:12px 22px 0;font-size:11px;font-weight:650}.system svg{width:28px;height:14px}header{padding:0 20px 17px;border-bottom:1px solid #dbe7da}.topline{display:flex;align-items:center;justify-content:space-between;min-height:48px;gap:6px}.back,.actions button{display:inline-flex;align-items:center;justify-content:center;min-width:48px;min-height:48px;border:0;background:none;color:#2c5745}.back{gap:4px;justify-content:flex-start;font-size:13px}.actions button{border-radius:10px}.actions,.account{display:flex;align-items:center;gap:6px}.account{font-size:12px;color:#3c5c4d;white-space:nowrap}.account svg{width:15px;height:15px}.title{display:flex;align-items:center;gap:11px;min-width:0}.project-mark{width:33px;height:33px;display:grid;place-items:center;background:#d4e8d8;color:#205d44;border:1px solid #c5dece;border-radius:9px;flex:none}h1{font-size:28px;line-height:1.16;font-weight:740;letter-spacing:-.04em;margin:0;overflow-wrap:anywhere}.title .project-mark .icon{width:18px;height:18px}.icon{display:block;width:20px;height:20px;flex:none}
+article{padding:17px 20px 22px;min-height:0;overflow:auto;flex:1}
+.section{margin-top:22px}.section:first-child{margin-top:0}.section h2{margin:0 0 6px;font-size:14px;font-weight:740;color:#284438;letter-spacing:.015em}.entries{border-block:1px solid var(--line)}.entries>*+*{border-top:1px solid var(--line)}.entries summary,.entries .project-link{display:grid;grid-template-columns:20px minmax(0,1fr) auto;gap:11px;align-items:center;min-height:52px;padding:7px 0}.entries .project-link{min-height:54px}.entries .label{font-weight:620;font-size:14px;overflow-wrap:anywhere}.entries time{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}.entries .end{display:flex;align-items:center;gap:8px}.chev{width:14px;height:14px;color:#5f7769}details[open]>summary .chev{transform:rotate(180deg)}.state-icon{display:grid;place-items:center;width:20px;height:20px;color:#00784f;flex:none}.state-icon svg{width:18px;height:18px}.state-icon.failure{color:#a44333}.state-icon.running{color:#8d641a}.state-icon.unknown{color:#65776c}.meta{color:var(--muted);font-size:12px}.label,.text{min-width:0;overflow-wrap:anywhere}.details{padding:3px 0 13px 31px}.details p{margin:2px 0 9px}.details dl{margin:0;font-size:12px}.details dl div{display:grid;grid-template-columns:minmax(58px,auto) minmax(0,1fr);gap:9px;padding:3px 0}.details dt{color:var(--muted)}.details dd{margin:0;overflow-wrap:anywhere}.details code{font-size:12px}.details .disclaimer{margin:8px 0 0}.empty{padding:12px 0;color:var(--muted);font-size:14px}.empty b{display:block;color:var(--ink);margin-bottom:4px}
+.selector{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:48px;padding:0 11px;border:1px solid var(--line);border-radius:10px;font-size:13px;color:var(--muted)}.selector select{min-height:48px;border:0;background:none;color:var(--ink);font-weight:650}.search{margin:0 0 9px}.search input{width:100%;min-height:48px;padding:8px 11px;border:1px solid #b7cabc;border-radius:9px;background:#f9fbf8}.tabs{display:flex;justify-content:space-around;background:var(--paper);padding:5px 5px 9px;border-top:1px solid var(--line);color:#53685d}.tabs span{display:grid;place-items:center;min-width:48px;min-height:46px;font-size:11px}.tabs .active{color:#006c46;font-weight:720}.tabs .active .icon{width:37px;height:23px;padding:3px;border-radius:14px;background:#009564;color:white}.side{padding-top:16px;color:var(--muted);font-size:13px}.side h2{font-size:19px;color:var(--ink);margin:5px 0 14px;letter-spacing:-.025em}.side a{display:block;padding:7px 0;color:#006644;text-decoration:underline;text-underline-offset:3px}.side label{display:block;margin-top:15px}.side select{max-width:100%;min-height:44px}
+@media(max-width:640px){.layout{display:block;max-width:430px;padding:0;margin:0 auto}.phone{height:100dvh;min-height:0;border:0;border-radius:0}.side{display:none}}
+@media(max-width:359px){header,article{padding-inline:15px}h1{font-size:25px}.entries summary{gap:8px}.entries .end{gap:5px}.details{padding-left:28px}}
+</style>
+<main class="layout">
+  <div class="phone">
+    <div class="system"><b>09:41</b><svg aria-hidden="true" viewBox="0 0 32 16" fill="none" stroke="currentColor"><path d="M0 12h2M4 9h2v3M8 6h2v6"/><rect x="15" y="5" width="14" height="7" rx="2"/><path d="M30 7v3"/><rect x="17" y="7" width="10" height="3" rx=".5" fill="currentColor"/></svg></div>
+    <header id="head"></header><article id="body"></article><nav class="tabs" id="tabs" aria-label="底栏示意"></nav>
+  </div>
+  <aside class="side"><small>FLAREGO · 视觉候选</small><h2>Pages 部署工作区</h2><a href="#project">部署概况</a><a href="#failure">直接看失败记录展开</a><a href="#directory">项目目录与搜索</a><a href="/screens/pages-m2/">对照原生现状</a><label>目录状态示例<br><select id="fixture"><option value="normal">有项目</option><option value="empty">无项目</option><option value="denied">权限不足</option><option value="failed">读取失败</option></select></label><p>合成数据，不访问 Cloudflare。</p></aside>
+</main>
+<script>
+const q=s=>document.querySelector(s),header=q('#head'),body=q('#body');
+const icon=(d,css='icon')=>'<svg aria-hidden="true" class="'+css+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">'+d+'</svg>';
+const cloud=icon('<path d="M6 18a5 5 0 0 1 0-10 6 6 0 0 1 11-2 6 6 0 0 1 0 12Z"/>'),doc=icon('<path d="M6 3h8l4 4v14H6zM14 3v5h4M9 12h6m-6 4h6"/>'),down=icon('<path d="m6 9 6 6 6-6"/>','icon chev'),right=icon('<path d="m9 6 6 6-6 6"/>','icon chev');
+const statusIcons={success:'<path d="m5 12 4 4 10-10"/>',failure:'<circle cx="12" cy="12" r="8.5"/><path d="M12 8v5m0 3h.01"/>',running:'<circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3 2"/>',unknown:'<circle cx="12" cy="12" r="8.5"/><path d="M9.5 12h5"/>'};
+const liveIcon=icon('<rect x="4" y="5" width="16" height="14" rx="2"/><path d="M4 9h16m-11 5h6"/>');
+const stateIcon=s=>'<span class="state-icon '+s+'">'+icon(statusIcons[s])+'</span>';
+const account='<span class="account">'+cloud+'主账号</span>';
+const date=(short,full)=>'<time title="'+full+'">'+short+'</time>';
+const fields=items=>'<dl>'+items.map(([k,v])=>'<div><dt>'+k+'</dt><dd>'+v+'</dd></div>').join('')+'</dl>';
+const section=(title,contents)=>'<section class="section"><h2>'+title+'</h2><div class="entries">'+contents+'</div></section>';
+const empty=s=>'<div class="empty">'+s+'</div>';
+function deployment(label,status,time,info,opened=false,note=''){
+ return '<details'+(opened?' open':'')+'><summary>'+(status==='current'?'<span class="state-icon">'+liveIcon+'</span>':stateIcon(status))+'<span class="label">'+label+'</span><span class="end">'+time+down+'</span></summary><div class="details">'+(note?'<p class="meta">'+note+'</p>':'')+fields(info)+'</div></details>';
+}
+const current=()=>deployment('当前生产','current',date('11/21 14:32','11 月 21 日 14:32 UTC'),[['部署 ID','<code>p-072</code>'],['部署时间','11 月 21 日 14:32 UTC'],['提交','<code>9f23aec</code>'],['读取时间','11 月 21 日 15:45 UTC']],false,'Cloudflare 标记的生产部署，未探测实际流量。');
+let filter='',searchOpen=false,fixture='normal',directoryTop=0;
+function results(){
+ if(fixture==='empty')return empty('此账号暂无 Pages 项目');
+ if(fixture==='denied')return empty('<b>无法读取项目</b>当前账号缺少 Pages 读取权限');
+ if(fixture==='failed')return empty('<b>项目读取失败</b>未取得项目列表');
+ const matches=['docs-site','empty-site'].filter(n=>n.includes(filter.trim().toLowerCase()));
+ return matches.map(n=>'<a class="project-link" href="#'+(n==='docs-site'?'project':'project-empty')+'"><span class="state-icon">'+doc+'</span><span class="label">'+n+'</span>'+right+'</a>').join('')||empty('没有匹配的项目');
+}
+function directory(){
+ header.innerHTML='<div class="topline"><h1>资源</h1><div class="actions">'+account+'<button type="button" id="search" aria-controls="project-query" aria-expanded="'+searchOpen+'" aria-label="搜索项目">'+icon('<circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/>')+'</button></div></div>';
+ body.innerHTML='<label class="selector">资源类型<select aria-label="资源类型"><option>Pages</option></select></label><section class="section"><h2>Pages 项目</h2><div class="search" '+(searchOpen?'':'hidden')+'><input id="project-query" type="search" aria-label="项目名称" placeholder="搜索项目名称"></div><div class="entries" id="results">'+results()+'</div></section>';
+ q('#project-query').value=filter;q('#project-query').oninput=e=>{filter=e.target.value;q('#results').innerHTML=results()};
+ q('#search').onclick=()=>{searchOpen=!searchOpen;directory();if(searchOpen)q('#project-query').focus()};body.scrollTop=directoryTop;
+}
+function project(isEmpty,showFailure){
+ const name=isEmpty?'empty-site':'docs-site';
+ header.innerHTML='<div class="topline"><a href="#directory" class="back">'+icon('<path d="m14 6-6 6 6 6m-6-6h12"/>')+'Pages 项目</a>'+account+'</div><div class="title"><span class="project-mark">'+doc+'</span><h1>'+name+'</h1></div>';
+ q('.back').onclick=e=>{const opened=body.querySelector('details[open]');if(opened){e.preventDefault();opened.open=false}};
+ const failure=deployment('构建失败','failure',date('11/21 15:20','11 月 21 日 15:20 UTC'),[['部署时间','11 月 21 日 15:20 UTC'],['部署 ID','<code>p-073</code>'],['提交','<code>5ba318d</code>'],['读取时间','11 月 21 日 15:45 UTC']],showFailure,'Cloudflare 未提供失败原因。');
+
+ const preview=deployment('构建中','running',date('11/21 15:40','11 月 21 日 15:40 UTC'),[['更新时间','11 月 21 日 15:40 UTC'],['部署 ID','<code>v-103</code>'],['读取时间','11 月 21 日 15:46 UTC']]);
+ const unknown=deployment('状态未知','unknown','<span class="meta">时间未知</span>',[['部署 ID','<code>v-102</code>'],['阶段','未提供'],['读取时间','11 月 21 日 15:46 UTC']]);
+ body.innerHTML=section('生产部署',isEmpty?empty('尚无生产部署'):current()+failure)
+ +section('预览部署',isEmpty?empty('暂无预览记录'):preview+unknown);
+ body.scrollTop=0;body.querySelectorAll('details').forEach(d=>d.addEventListener('toggle',()=>{if(d.open)body.querySelectorAll('details[open]').forEach(o=>{if(o!==d)o.open=false})}));
+}
+const route=()=>({'#project':'project','#project-empty':'empty','#failure':'failure'}[location.hash]||'directory');let previous='directory';
+function render(){const r=route();if(previous==='directory'&&r!=='directory')directoryTop=body.scrollTop;previous=r;if(r==='directory')directory();else project(r==='empty',r==='failure')}
+q('#fixture').onchange=e=>{fixture=e.target.value;if(route()==='directory')directory();else location.hash='directory'};
+q('#tabs').innerHTML=['总览','域名','资源','账单','账号'].map((n,i)=>'<span class="'+(i===2?'active':'')+'">'+[icon('<path d="M3 3h6v6H3zm12 0h6v6h-6zM3 15h6v6H3zm12 0h6v6h-6z"/>'),icon('<circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/>'),icon('<path d="M3 7h7l2 2h9v10H3z"/>'),icon('<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 10h18"/>'),cloud][i]+n+'</span>').join('');
+window.addEventListener('hashchange',render);render();
+</script>
+</html>
