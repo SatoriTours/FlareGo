@@ -24,6 +24,16 @@ class DemoDnsManagement(private val connection:Connection) : DnsBatchManagementS
         val raw=buildJsonObject { put("id",id);put("account",buildJsonObject { put("id",account.accountId) });put("name",name);put("status",status);put("paused",false);put("type",type);put("name_servers",JsonArray(listOf(JsonPrimitive("example.ns.cloudflare.com")))) }
         return ZoneDetails(ref,name,status,false,type,listOf("example.ns.cloudflare.com"),raw)
     }
+    private val provisioned = mutableSetOf<String>()
+    internal fun ensureRegisteredZone(owner: AccountScope, name: String): ZoneDetails? {
+        owned(owner)
+        require(com.flarego.core.cloudflare.registrar.validRegistrarName(name))
+        val matches = zones.values.filter { it.name.equals(name, true) }
+        val first = provisioned.add(name)
+        if (matches.isNotEmpty() || !first) return matches.singleOrNull()
+        val id = "registered-$name"
+        return zoneDetails(id, name, "active").also { zones[id] = it; records[it.ref] = linkedMapOf() }
+    }
     private fun owned(scope:CloudScope) { ScopeGuard.requireOwned(scope,connection) }
     override fun batchMaxOperations(scope:ZoneScope):Int { owned(scope);return 200 }
     override suspend fun batch(scope:ZoneScope,input:DnsBatchInput):DnsBatchOutcome { val frozen=batchFreeze(input);observeBatch(scope,frozen);return writeBatch(scope,frozen) {} }

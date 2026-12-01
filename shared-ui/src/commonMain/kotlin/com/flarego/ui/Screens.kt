@@ -221,9 +221,18 @@ private fun overviewLoadedCount(state: AppState, product: ProductKey): String {
 }
 
 @Composable
-fun DomainsScreen(state: AppState, query: String, open: (Domain) -> Unit, onRegisterDomain: (() -> Unit)? = null) {
+fun DomainsScreen(
+    state: AppState,
+    query: String,
+    open: (Domain) -> Unit,
+    onRegisterDomain: (() -> Unit)? = null,
+    registrarContent: (@Composable () -> Unit)? = null,
+) {
     val domains = state.inventory.domains.filter { it.name.contains(query, true) }
     LazyColumn(contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp)) {
+        if (registrarContent != null) {
+            item(key = "registrar-section") { registrarContent() }
+        }
         item { DirectoryHeading("已托管", Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) }
         if (domains.isEmpty())
             item {
@@ -241,7 +250,7 @@ fun DomainsScreen(state: AppState, query: String, open: (Domain) -> Unit, onRegi
         items(state.inventory.notices.filter { it.startsWith("域名") }) {
             Box(Modifier.padding(horizontal = 20.dp, vertical = 4.dp)) { Notice(it) }
         }
-        if (onRegisterDomain != null)
+        if (registrarContent == null && onRegisterDomain != null)
             item {
                 Box(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp), contentAlignment = Alignment.Center) {
                     TextButton(onClick = onRegisterDomain, modifier = Modifier.testTag("zone-open-registrar")) {

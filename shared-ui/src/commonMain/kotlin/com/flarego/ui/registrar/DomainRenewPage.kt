@@ -1,0 +1,475 @@
+package com.flarego.ui.registrar
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.flarego.core.model.AccountScope
+import com.flarego.core.model.RegistrarDomain
+import com.flarego.core.model.RegistrarIntent
+import com.flarego.core.model.RegistrarSearch
+import com.flarego.ui.DirectoryGroup
+import com.flarego.ui.DirectoryHeading
+import com.flarego.ui.Notice
+
+/**
+ * Registrar section at the top of the Domains directory:
+ * one entry into "搜索与购买" plus any Cloudflare-registered domains for renewal.
+ */
+@Composable
+fun RegistrarDirectorySection(
+    state: RegistrarSearch?,
+    query: String,
+    onOpenSearch: () -> Unit,
+    onOpenRenew: (String) -> Unit,
+    onIntent: (RegistrarIntent) -> Unit,
+    modifier: Modifier = Modifier,
+    expectedScope: AccountScope? = state?.scope,
+) {
+    val alignedState = state?.takeIf { expectedScope == null || it.scope == expectedScope }
+    val trimmedQuery = query.trim()
+    val owned = remember(alignedState?.owned, trimmedQuery) {
+        val list = alignedState?.owned.orEmpty()
+        if (trimmedQuery.isEmpty()) list
+        else list.filter { it.name.contains(trimmedQuery, ignoreCase = true) }
+    }
+
+    Column(modifier.fillMaxWidth()) {
+        DirectoryHeading("域名注册", Modifier.padding(horizontal = 20.dp, vertical = 6.dp))
+        DirectoryGroup(Modifier.padding(horizontal = 16.dp).testTag("registrar-directory-group")) {
+            RegistrarDirectoryRow(
+                title = "搜索与购买",
+                subtitle = "查域名及价格",
+                showDivider = owned.isNotEmpty() || alignedState?.loadingOwned == true,
+                onClick = onOpenSearch,
+                modifier = Modifier.testTag("zone-open-registrar"),
+            )
+            if (alignedState?.loadingOwned == true && owned.isEmpty()) {
+                LinearProgressIndicator(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                        .testTag("registrar-owned-loading"),
+                )
+            }
+            owned.forEachIndexed { index, domain ->
+                RegistrarDirectoryRow(
+                    title = domain.name,
+                    subtitle = ownedDomainSubtitle(domain),
+                    showDivider = index < owned.lastIndex,
+                    onClick = { onOpenRenew(domain.name) },
+                    modifier = Modifier.testTag("registrar-owned-${domain.name}"),
+                )
+            }
+        }
+        alignedState?.ownedError?.let { err ->
+            Box(Modifier.padding(horizontal = 20.dp, vertical = 4.dp).testTag("registrar-owned-error")) {
+                Notice(err, onRetry = { onIntent(RegistrarIntent.LoadOwned) })
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+    }
+}
+
+@Composable
+private fun RegistrarDirectoryRow(
+    title: String,
+    subtitle: String,
+    showDivider: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val stacked = LocalDensity.current.fontScale >= 1.5f
+    Column(modifier.fillMaxWidth()) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clickable(role = Role.Button, onClick = onClick)
+                .heightIn(min = 56.dp)
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (stacked) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        title,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            } else {
+                Text(
+                    title,
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Icon(
+                Icons.Outlined.ChevronRight,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (showDivider) {
+            HorizontalDivider(
+                modifier = Modifier.padding(start = 16.dp),
+                thickness = 1.dp,
+                color = MaterialTheme.colorScheme.outlineVariant,
+            )
+        }
+    }
+}
+
+/**
+ * Domain renewal guidance page: real accounts jump to Cloudflare official console and re-check
+ * expiry on return; demo accounts clearly show a path preview dialog without external payment.
+ */
+@Composable
+fun DomainRenewPage(
+    domainName: String,
+    state: RegistrarSearch,
+    onIntent: (RegistrarIntent) -> Unit,
+    onOpenConsole: () -> Unit,
+    demo: Boolean = false,
+    modifier: Modifier = Modifier,
+    expectedScope: AccountScope? = state.scope,
+) {
+    val scopeAligned = expectedScope == null || state.scope == expectedScope
+    if (!scopeAligned) {
+        Column(
+            modifier
+                .fillMaxSize()
+                .padding(horizontal = 20.dp, vertical = 16.dp)
+                .testTag("registrar-scope-mismatch"),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+            Text(
+                "正在切换账号域名信息…",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        return
+    }
+    val uriHandler = LocalUriHandler.current
+    val domain = remember(state.owned, domainName) {
+        state.owned.firstOrNull { it.name.equals(domainName, ignoreCase = true) }
+            ?: RegistrarDomain(name = domainName, expiresAt = null, autoRenew = null, status = "")
+    }
+    var showDemoSheet by remember(state.scope, domainName) { mutableStateOf(false) }
+    var browserError by remember(state.scope, domainName) { mutableStateOf<String?>(null) }
+
+    Column(
+        modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        if (demo) {
+            Text(
+                "示例 · 未调用云 API · 不会扣款或修改云端",
+                modifier = Modifier.testTag("registrar-renew-demo-note"),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.tertiary,
+            )
+        }
+
+        DirectoryHeading(domain.name, Modifier.testTag("registrar-renew-domain"))
+
+        DirectoryGroup {
+            RegistrarKeyValueRow(
+                label = "注册商",
+                value = "Cloudflare Registrar",
+                showDivider = true,
+            )
+            RegistrarKeyValueRow(
+                label = "到期日",
+                value = formatExpiryDate(domain.expiresAt),
+                valueTag = "registrar-renew-expiry",
+                showDivider = true,
+            )
+            RegistrarKeyValueRow(
+                label = "自动续费",
+                value = when (domain.autoRenew) {
+                    true -> "开启"
+                    false -> "关闭"
+                    null -> "未提供"
+                },
+                valueTag = "registrar-renew-autorenew",
+                showDivider = domain.status.isNotBlank(),
+            )
+            if (domain.status.isNotBlank()) {
+                RegistrarKeyValueRow(
+                    label = "状态",
+                    value = domain.status,
+                    showDivider = false,
+                )
+            }
+        }
+
+        Text(
+            "续费须在官方控制台完成：选择 ${domain.name} → Manage → Renew/Extend Domain，核对年限、费用后付款；返回应用后点击「刷新到期日」核对结果。",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        if (state.loadingOwned || state.busy) {
+            LinearProgressIndicator(
+                Modifier
+                    .fillMaxWidth()
+                    .testTag("registrar-renew-loading"),
+            )
+        }
+
+        matchedRenewalNoticeFor(state, domain.name)?.let { notice ->
+            Surface(
+                modifier = Modifier.fillMaxWidth().testTag("registrar-renewal-notice"),
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.primaryContainer,
+            ) {
+                Text(
+                    notice,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                )
+            }
+        }
+
+        state.ownedError?.let { err ->
+            Box(Modifier.testTag("registrar-renew-error")) {
+                Notice(err, onRetry = { onIntent(RegistrarIntent.RefreshExpiry(domain.name)) })
+            }
+        }
+
+        state.error?.takeIf { it != state.ownedError }?.let { err ->
+            Notice(err)
+        }
+
+        browserError?.let { err ->
+            Text(
+                err,
+                modifier = Modifier.testTag("registrar-renew-browser-error"),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
+
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Button(
+                onClick = {
+                    if (demo) {
+                        showDemoSheet = true
+                    } else {
+                        val url = state.consoleUrl?.takeIf { it.startsWith("https://") }
+                        if (url != null) {
+                            browserError = try {
+                                uriHandler.openUri(url)
+                                null
+                            } catch (_: Exception) {
+                                "无法打开浏览器，请手动访问 Cloudflare 控制台完成续费。"
+                            }
+                        } else {
+                            onOpenConsole()
+                        }
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("registrar-renew-console"),
+            ) {
+                Text("去 Cloudflare 续费 ↗")
+            }
+
+            OutlinedButton(
+                onClick = { onIntent(RegistrarIntent.RefreshExpiry(domain.name)) },
+                enabled = !state.loadingOwned && !state.busy,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("registrar-refresh-expiry"),
+            ) {
+                Text("刷新到期日")
+            }
+        }
+    }
+
+    if (showDemoSheet) {
+        Dialog(
+            onDismissRequest = { showDemoSheet = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth(0.92f)
+                    .widthIn(max = 420.dp)
+                    .testTag("registrar-demo-renew-sheet"),
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            ) {
+                Column(
+                    Modifier
+                        .verticalScroll(rememberScrollState())
+                        .padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        "官方控制台 · 路径示意",
+                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+                    )
+                    Text(
+                        "真实应用将打开 Cloudflare 官方域名管理页。在此仅模拟完成续费后返回，App 不会根据跳转判断续费成功；返回后请点击「刷新到期日」核对到期日是否更新。",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Button(
+                            onClick = {
+                                showDemoSheet = false
+                                onIntent(RegistrarIntent.DemoRenew(domain.name))
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("registrar-demo-renew-confirm"),
+                        ) {
+                            Text("模拟已付款并返回")
+                        }
+                        TextButton(
+                            onClick = { showDemoSheet = false },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("registrar-demo-renew-cancel"),
+                        ) {
+                            Text("取消")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun RegistrarKeyValueRow(
+    label: String,
+    value: String,
+    showDivider: Boolean,
+    valueTag: String? = null,
+) {
+    val stacked = LocalDensity.current.fontScale >= 1.5f
+    Column(Modifier.fillMaxWidth()) {
+        if (stacked) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    label,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    value,
+                    modifier = if (valueTag != null) Modifier.testTag(valueTag) else Modifier,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            }
+        } else {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 46.dp)
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    label,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(end = 12.dp),
+                )
+                Text(
+                    value,
+                    modifier = (if (valueTag != null) Modifier.testTag(valueTag) else Modifier),
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            }
+        }
+        if (showDivider) {
+            HorizontalDivider(
+                thickness = 1.dp,
+                color = MaterialTheme.colorScheme.outlineVariant,
+            )
+        }
+    }
+}
+
+internal fun ownedDomainSubtitle(domain: RegistrarDomain): String =
+    "到期日 ${formatExpiryDate(domain.expiresAt)} · 续费"
+
+internal fun matchedRenewalNoticeFor(state: RegistrarSearch, domainName: String): String? {
+    val notice = state.renewalNotice?.takeIf { it.isNotBlank() } ?: return null
+    val ownerDomain = state.renewalNoticeDomain?.takeIf { it.isNotBlank() } ?: return null
+    return notice.takeIf { ownerDomain.equals(domainName, ignoreCase = true) }
+}
+
+internal fun formatExpiryDate(expiresAt: String?): String {
+    val raw = expiresAt?.trim().orEmpty()
+    if (raw.isEmpty()) return "未提供"
+    return if (raw.length >= 10 && raw[4] == '-' && raw[7] == '-' && (raw.length == 10 || raw[10] == 'T')) {
+        raw.substring(0, 10)
+    } else {
+        raw
+    }
+}

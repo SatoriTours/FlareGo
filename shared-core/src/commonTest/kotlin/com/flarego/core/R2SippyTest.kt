@@ -365,12 +365,12 @@ class R2SippyTest {
         assertTrue(rows.drop(1).all { it.policy.risk == RiskLevel.CHANGE })
         // The credential-issuing operation remains unapproved.
         assertEquals(null, ActionPolicies.registry.registration("r2-create-temp-access-credentials"))
-        // The live registry includes five Worker release reads (137 = 68 READ + 69 WRITE). This is
+        // The live registry includes the reviewed Worker and Registrar actions (142 = 72 READ + 70 WRITE). This is
         // a current count only; historical B2/B3 matrices retain their frozen registry observations.
         val all = ActionPolicies.registry.registrations.values
-        assertEquals(137, all.size)
-        assertEquals(68, all.count { it.policy.semantics == ActionSemantics.READ })
-        assertEquals(69, all.count { it.policy.semantics == ActionSemantics.WRITE })
+        assertEquals(142, all.size)
+        assertEquals(72, all.count { it.policy.semantics == ActionSemantics.READ })
+        assertEquals(70, all.count { it.policy.semantics == ActionSemantics.WRITE })
     }
 
     @Test

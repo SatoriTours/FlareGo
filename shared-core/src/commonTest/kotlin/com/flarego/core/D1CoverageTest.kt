@@ -90,7 +90,7 @@ class D1CoverageTest {
     private fun previousMatrix()=Json.parseToJsonElement(read(matrixPath)).jsonObject
     private fun matrix():JsonObject {
         val previous=previousMatrix()
-        return JsonObject(previous+("source_sha256" to m1CurrentSourceClaims(root,previous.getValue("source_sha256").jsonObject,7)))
+        return JsonObject(previous+("source_sha256" to m1CurrentSourceClaims(root,previous.getValue("source_sha256").jsonObject,8)))
     }
     private fun validateSources(claims:JsonObject){
         assertEquals(sourcePaths,claims.keys)
@@ -126,9 +126,9 @@ class D1CoverageTest {
             assertEquals(row.semantics,registration.policy.semantics.name);assertEquals(ActionScope.ACCOUNT,registration.scope)
             if(row.semantics=="WRITE")assertFalse(registration.policy.retry.enabled)
         }
-        assertEquals(137,ActionPolicies.registry.registrations.size)
-        assertEquals(68,ActionPolicies.registry.registrations.values.count{it.policy.semantics==ActionSemantics.READ})
-        assertEquals(69,ActionPolicies.registry.registrations.values.count{it.policy.semantics==ActionSemantics.WRITE})
+        assertEquals(142,ActionPolicies.registry.registrations.size)
+        assertEquals(72,ActionPolicies.registry.registrations.values.count{it.policy.semantics==ActionSemantics.READ})
+        assertEquals(70,ActionPolicies.registry.registrations.values.count{it.policy.semantics==ActionSemantics.WRITE})
         val m=matrix();assertEquals(JsonPrimitive(13),m["current_count"]);assertEquals(JsonPrimitive(12),m["new_count"])
         validateOperations(m.getValue("operations").jsonObject)
     }
@@ -151,7 +151,7 @@ class D1CoverageTest {
             validateSources(JsonObject(claims+(workerWiring to previous.getValue(workerWiring))))
         }
         assertFailsWith<AssertionError>{
-            m1CurrentSourceClaims(root,JsonObject(previous+(workerWiring to JsonPrimitive("0".repeat(64)))),7)
+            m1CurrentSourceClaims(root,JsonObject(previous+(workerWiring to JsonPrimitive("0".repeat(64)))),8)
         }
         val ops=m.getValue("operations").jsonObject;val id="d1-get-database"
         assertFailsWith<AssertionError>{validateOperations(JsonObject(ops-id))}

@@ -20,6 +20,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
 import okhttp3.*
@@ -151,13 +152,20 @@ internal fun cloudflareRequest(
 internal suspend fun <T> runCloudflareCall(
     call: Call,
     owned: OwnedResources,
+    beforeDispatch: () -> Unit = {},
     block: (Response) -> T,
 ): T {
     return withContext(Dispatchers.IO) {
         // The worker captures its own outcome, including the socket error that
         // `call.cancel()` may produce, so a cancelled call can never surface as an
         // IO failure of the caller and no worker failure can escape unobserved.
-        val running = async(Dispatchers.IO) { runCatching { call.execute().use(block) } }
+        val running = async(Dispatchers.IO) {
+            runCatching {
+                coroutineContext[kotlinx.coroutines.Job]?.ensureActive()
+                beforeDispatch()
+                call.execute().use(block)
+            }
+        }
         try {
             running.await().getOrThrow()
         } catch (cancelled: CancellationException) {

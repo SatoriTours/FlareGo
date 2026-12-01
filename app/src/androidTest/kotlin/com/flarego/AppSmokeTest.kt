@@ -367,9 +367,9 @@ class AppSmokeTest {
         compose.onNodeWithTag("registrar-search-field").performTextInput("my-cloud")
         compose.onNodeWithTag("registrar-search-submit").performClick()
         compose.onNodeWithTag("registrar-result-my-cloud.com").assertIsDisplayed()
-        // Every candidate offers the same read-only "open console" action, so more than one
-        // node is expected; the first visible card must expose it.
-        compose.onAllNodesWithTag("registrar-open-console").onFirst().assertIsDisplayed()
+        // Whole-row clickable design: single entry per candidate, no separate per-card console button.
+        compose.onAllNodesWithTag("registrar-open-console").assertCountEquals(0)
+        compose.onNodeWithTag("registrar-results-hint").assertIsDisplayed()
         compose.onNodeWithText("示例 · 未调用云 API").assertIsDisplayed()
         // Search only suggests candidates: the removed demo purchase dialog must be gone.
         compose.onNodeWithText("确认模拟购买").assertDoesNotExist()

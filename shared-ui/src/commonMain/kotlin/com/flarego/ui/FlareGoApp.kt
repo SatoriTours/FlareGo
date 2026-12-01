@@ -112,14 +112,35 @@ fun FlareGoApp(
     var dnsBatchOpen by remember(account, state.page, state.domain?.id) { mutableStateOf(false) }
     var discardEdit by remember { mutableStateOf(false) }
     val managementZones = management?.zones?.state?.collectAsState()?.value
-    // A late publisher from another account must not expose its content or error.
+    // A late publisher from another account or an older Zone must not expose its content, edits or error.
+    val matchedDnsDomain = state.domain?.takeIf { domain ->
+        account != null && domain.connectionId == account.connectionId
+    }
     val zonePageState = managementZones?.takeIf { it.account == account }
         ?.let { zones ->
-            if (state.page == Page.DNS && zones.selected?.ref?.zoneId != state.domain?.id)
-                zones.copy(selected = null)
-            else zones
+            if (state.page == Page.DNS) {
+                val selectedZone = zones.selected
+                val exactMatch = matchedDnsDomain != null && selectedZone != null &&
+                    selectedZone.ref.account == account &&
+                    selectedZone.ref.zoneId == matchedDnsDomain.id &&
+                    selectedZone.name.equals(matchedDnsDomain.name, ignoreCase = true)
+                if (exactMatch) zones
+                else zones.copy(
+                    selected = null,
+                    editorMode = null,
+                    editorTarget = null,
+                    preparedChange = null,
+                )
+            } else zones
         } ?: ZonePageState(account = account)
-    val managementZone = if (management != null && state.page in setOf(Page.DOMAINS, Page.DNS)) zonePageState.selected else null
+    val managementZone = if (management != null && state.page in setOf(Page.DOMAINS, Page.DNS)) {
+        zonePageState.selected?.takeIf { selectedZone ->
+            account != null && selectedZone.ref.account == account &&
+                (state.page != Page.DNS || (matchedDnsDomain != null &&
+                    selectedZone.ref.zoneId == matchedDnsDomain.id &&
+                    selectedZone.name.equals(matchedDnsDomain.name, ignoreCase = true)))
+        }
+    } else null
     val actualPanelContext = panelContext?.takeIf {
         account!=null && managementZone?.ref==it.scope && it.scope.account==account &&
             it.currentEpoch==controller.operationEpoch
@@ -205,7 +226,21 @@ fun FlareGoApp(
         )
     }
     // The Registrar page owns its own search field; rebinding also drops any stale result.
+    val rawRegistrarState = registrar?.state?.collectAsState()?.value
+    val registrarState = rawRegistrarState?.takeIf { account != null && it.scope == account }
+    val safeRegistrarIntent: (RegistrarIntent) -> Unit = { intent ->
+        if (account != null && registrar != null && registrar.state.value.scope == account) {
+            registrar.onIntent(intent)
+        }
+    }
+    var renewDomainName by rememberSaveable(account?.connectionId, account?.accountId) { mutableStateOf<String?>(null) }
     LaunchedEffect(registrar, account) { registrar?.bind(account) }
+    LaunchedEffect(registrar, account, state.page) {
+        if (account != null && state.page == Page.DOMAINS) {
+            registrar?.bind(account)
+            registrar?.onIntent(RegistrarIntent.LoadOwned)
+        }
+    }
     val searchKey = Triple(
         state.page,
         state.resourceKind.takeIf { state.page == Page.RESOURCES && !pagesActive },
@@ -261,11 +296,21 @@ fun FlareGoApp(
     val nestedResource = pagesState?.project != null || (r2Selected && createTarget == ResourceKind.R2) || r2Object != null || bucketRequested != null || r2Config?.open == true || r2C?.open == true ||
         r2State?.preview != null || r2State?.buckets?.pendingDeleteName != null || r2State?.buckets?.editingBucketName != null ||
         kvState?.namespace != null || kvState?.editor != null || d1State?.database != null || d1State?.editor != null
-    val detail = state.page in setOf(Page.DNS, Page.BUY, Page.RESOURCE, Page.JOBS) || managementZone != null || zoneEditing || nestedResource
+    val renewOpen = state.page == Page.DOMAINS && renewDomainName != null && managementZone == null && !zoneEditing
+    LaunchedEffect(state.page, managementZone, zoneEditing) {
+        if (state.page != Page.DOMAINS || managementZone != null || zoneEditing) {
+            renewDomainName = null
+        }
+        if (state.page == Page.DNS && registrar?.state?.value?.selectedName != null) {
+            registrar.onIntent(RegistrarIntent.Dismiss)
+        }
+    }
+    val detail = state.page in setOf(Page.DNS, Page.BUY, Page.RESOURCE, Page.JOBS) || managementZone != null || zoneEditing || nestedResource || renewOpen
     val designRoot = !detail && state.selected != null && state.page in setOf(Page.DOMAINS, Page.RESOURCES, Page.BILLING)
     val searchQuery = query.trim()
     val searchEnabled =
         activeModule == null && state.selected != null &&
+            !renewOpen &&
             !(management != null && (state.page == Page.DNS || (state.page == Page.DOMAINS &&
                 (managementZone != null || zonePageState.editorMode != null || zonePageState.preparedChange != null)))) &&
             !nestedResource &&
@@ -315,6 +360,9 @@ fun FlareGoApp(
                 if (zonePageState.preparedChange != null) management.zones.onIntent(ZoneIntent.BackToDraft)
                 else discardEdit = true
             }
+        }
+        else if (renewOpen) {
+            renewDomainName = null
         }
         else if (state.page == Page.DOMAINS && managementZone != null && account != null && management != null) {
             management.dns.onIntent(DnsIntent.Clear)
@@ -397,6 +445,7 @@ fun FlareGoApp(
                                     Modifier.fillMaxWidth().clickable {
                                         keyboard?.hide()
                                         dismiss()
+                                        renewDomainName = null
                                         management?.dns?.onIntent(DnsIntent.Clear)
                                         management?.batch?.onIntent(com.flarego.core.application.dns.DnsBatchIntent.Clear)
                                         management?.zones?.onIntent(ZoneIntent.Clear)
@@ -605,7 +654,12 @@ fun FlareGoApp(
                             Text(
                                 when (state.page) {
                                     Page.DNS -> state.domain?.name ?: state.page.title
-                                    Page.DOMAINS -> managementZone?.name ?: state.page.title
+                                    Page.DOMAINS -> when {
+                                        renewOpen -> "续费域名"
+                                        managementZone != null -> managementZone.name
+                                        else -> state.page.title
+                                    }
+                                    Page.BUY -> "搜索与购买"
                                     Page.RESOURCE -> workerRelease?.toolbarTitle(compactWorkerName) ?: state.resource?.name ?: state.page.title
                                     Page.RESOURCES -> pagesState?.project ?: r2Object?.bucket ?: bucketRequested ?: kvState?.namespace?.title ?: d1State?.database?.name ?: "资源"
                                     Page.BILLING -> "账单"
@@ -648,7 +702,7 @@ fun FlareGoApp(
                                     Icon(Icons.Default.Add, "连接账号", modifier = Modifier.size(20.dp))
                                 }
                             } else if(activeModule==null) when (state.page) {
-                                Page.DOMAINS ->
+                                Page.DOMAINS -> if (!renewOpen)
                                     IconButton(onClick = {
                                         if (management != null) management.zones.onIntent(ZoneIntent.BeginCreate)
                                         else controller.navigate(Page.BUY)
@@ -815,6 +869,7 @@ fun FlareGoApp(
                     AppNavigation(navPage) { page ->
                         keyboard?.hide()
                         clearPanel()
+                        renewDomainName = null
                         management?.let { pages ->
                             pages.dns.onIntent(DnsIntent.Clear)
                             pages.batch?.onIntent(DnsBatchIntent.Clear)
@@ -876,48 +931,71 @@ fun FlareGoApp(
                                         } else controller.openRecent(visit, managedZones = management != null)
                                     },
                                 )
-                            Page.DOMAINS -> if (management != null) {
-                                val openPanel: (ManagementPanelModule) -> Unit = { openManagementPanel(it) }
-                                val dnsContent:@Composable (ZoneDetails)->Unit = { zone ->
-                                    val dnsState by management.dns.state.collectAsState()
-                                    LaunchedEffect(management,zone.ref) { management.dns.onIntent(DnsIntent.Ensure(zone.ref)) }
-                                    if(dnsState.scope==zone.ref && zone.ref.account==account) Column {
-                                        if (dnsState.readPermissionDenied && openUpgrade != null) {
-                                            TextButton(onClick = { openUpgrade(setOf(ReadTarget(ReadFeature.DNS, zone.ref.zoneId))) },
-                                                Modifier.testTag("dns-permission-upgrade")) { Text("申请补充 DNS 读取权限") }
-                                        }
-                                        DnsPage(dnsState,management.dns::onIntent,batch=management.batch,
-                                            managementActions=if(panelPorts!=null) ({ PanelEntries(listOf(ManagementPanelModule.FILES,ManagementPanelModule.SCAN,ManagementPanelModule.DNS_SETTINGS),panelPorts,actualPanelContext!=null,openPanel) }) else null,
-                                            externalBatchOpen = dnsBatchOpen, onBatchOpen = { dnsBatchOpen = it })
-                                    } else Text("正在加载当前 Zone 的 DNS…",Modifier.padding(16.dp))
+                            Page.DOMAINS -> if (renewOpen && registrar != null) {
+                                com.flarego.ui.registrar.DomainRenewPage(
+                                    domainName = renewDomainName!!,
+                                    state = rawRegistrarState ?: RegistrarSearch(),
+                                    onIntent = safeRegistrarIntent,
+                                    onOpenConsole = { openConsole(Page.BUY) },
+                                    demo = state.selected?.demo == true,
+                                    expectedScope = account,
+                                    modifier = Modifier.consumeWindowInsets(padding),
+                                )
+                            } else {
+                                val openRegistrar = {
+                                    renewDomainName = null
+                                    controller.navigate(Page.BUY)
                                 }
-                                // A Zone list is not a registrar catalogue; this is the only entry to the
-                                // separate read-only search page, and it never implies a purchase.
-                                val openRegistrar = { controller.navigate(Page.BUY) }
-                                val onZoneIntent: (ZoneIntent) -> Unit = { intent ->
-                                    if (intent is ZoneIntent.Open) controller.openManagedZone(intent.scope, zonePageState)
-                                    else management.zones.onIntent(intent)
+                                val registrarDirectory: (@Composable () -> Unit)? = if (registrar != null) ({
+                                    com.flarego.ui.registrar.RegistrarDirectorySection(
+                                        state = registrarState,
+                                        query = searchQuery,
+                                        onOpenSearch = openRegistrar,
+                                        onOpenRenew = { renewDomainName = it },
+                                        onIntent = safeRegistrarIntent,
+                                        expectedScope = account,
+                                    )
+                                }) else null
+                                if (management != null) {
+                                    val openPanel: (ManagementPanelModule) -> Unit = { openManagementPanel(it) }
+                                    val dnsContent:@Composable (ZoneDetails)->Unit = { zone ->
+                                        val dnsState by management.dns.state.collectAsState()
+                                        LaunchedEffect(management,zone.ref) { management.dns.onIntent(DnsIntent.Ensure(zone.ref)) }
+                                        if(dnsState.scope==zone.ref && zone.ref.account==account) Column {
+                                            if (dnsState.readPermissionDenied && openUpgrade != null) {
+                                                TextButton(onClick = { openUpgrade(setOf(ReadTarget(ReadFeature.DNS, zone.ref.zoneId))) },
+                                                    Modifier.testTag("dns-permission-upgrade")) { Text("申请补充 DNS 读取权限") }
+                                            }
+                                            DnsPage(dnsState,management.dns::onIntent,batch=management.batch,
+                                                managementActions=if(panelPorts!=null) ({ PanelEntries(listOf(ManagementPanelModule.FILES,ManagementPanelModule.SCAN,ManagementPanelModule.DNS_SETTINGS),panelPorts,actualPanelContext!=null,openPanel) }) else null,
+                                                externalBatchOpen = dnsBatchOpen, onBatchOpen = { dnsBatchOpen = it })
+                                        } else Text("正在加载当前 Zone 的 DNS…",Modifier.padding(16.dp))
+                                    }
+                                    val onZoneIntent: (ZoneIntent) -> Unit = { intent ->
+                                        if (intent is ZoneIntent.Open) controller.openManagedZone(intent.scope, zonePageState)
+                                        else management.zones.onIntent(intent)
+                                    }
+                                    if(panelPorts==null) ZonePage(zonePageState,onZoneIntent,Modifier.consumeWindowInsets(padding),searchQuery,dnsContent,onRegisterDomain=openRegistrar,registrarContent=registrarDirectory)
+                                    else ZonePage(zonePageState,onZoneIntent,ZoneManagementSlots(
+                                        settings={ Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) { PanelEntries(listOf(ManagementPanelModule.ZONE_SETTINGS),panelPorts,actualPanelContext!=null,openPanel) } },
+                                        security = {
+                                            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+                                                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                PanelEntries(listOf(ManagementPanelModule.DNSSEC), panelPorts, actualPanelContext != null, openPanel)
+                                                OutlinedButton(
+                                                    onClick = { openManagementPanel(ManagementPanelModule.ZONE_SETTINGS, universalSsl = true) },
+                                                    enabled = actualPanelContext != null && panelPorts.zoneSettings != null,
+                                                    modifier = Modifier.fillMaxWidth().testTag("management-open-UNIVERSAL_SSL"),
+                                                ) { Text("Universal SSL") }
+                                            }
+                                        },
+                                        selectedTab=zoneTab,onTabChanged={zoneTab=it}),Modifier.consumeWindowInsets(padding),searchQuery,dnsContent,onRegisterDomain=openRegistrar,registrarContent=registrarDirectory)
+                                } else Column {
+                                    if (state.productLoading) Box(Modifier.padding(horizontal = 20.dp)) {
+                                        DirectoryReadFeedback(state.products[ProductKey.ZONES], controller::refresh, { controller.loadMore(ProductKey.ZONES) })
+                                    }
+                                    DomainsScreen(state, searchQuery, controller::openDomain, onRegisterDomain = openRegistrar, registrarContent = registrarDirectory)
                                 }
-                                if(panelPorts==null) ZonePage(zonePageState,onZoneIntent,Modifier.consumeWindowInsets(padding),searchQuery,dnsContent,onRegisterDomain=openRegistrar)
-                                else ZonePage(zonePageState,onZoneIntent,ZoneManagementSlots(
-                                    settings={ Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) { PanelEntries(listOf(ManagementPanelModule.ZONE_SETTINGS),panelPorts,actualPanelContext!=null,openPanel) } },
-                                    security = {
-                                        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-                                            verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            PanelEntries(listOf(ManagementPanelModule.DNSSEC), panelPorts, actualPanelContext != null, openPanel)
-                                            OutlinedButton(
-                                                onClick = { openManagementPanel(ManagementPanelModule.ZONE_SETTINGS, universalSsl = true) },
-                                                enabled = actualPanelContext != null && panelPorts.zoneSettings != null,
-                                                modifier = Modifier.fillMaxWidth().testTag("management-open-UNIVERSAL_SSL"),
-                                            ) { Text("Universal SSL") }
-                                        }
-                                    },
-                                    selectedTab=zoneTab,onTabChanged={zoneTab=it}),Modifier.consumeWindowInsets(padding),searchQuery,dnsContent,onRegisterDomain=openRegistrar)
-                            } else Column {
-                                if (state.productLoading) Box(Modifier.padding(horizontal = 20.dp)) {
-                                    DirectoryReadFeedback(state.products[ProductKey.ZONES], controller::refresh, { controller.loadMore(ProductKey.ZONES) })
-                                }
-                                DomainsScreen(state, searchQuery, controller::openDomain, onRegisterDomain = { controller.navigate(Page.BUY) })
                             }
                             Page.RESOURCES ->
                                 ResourcesScreen(state, searchQuery, controller::openResource,
@@ -945,12 +1023,13 @@ fun FlareGoApp(
                                     selectPages = { keyboard?.hide(); pagesSelected = true },
                                 )
                             Page.DNS -> if (management != null && managementZone == null) {
-                                val domain = state.domain
-                                val target = if (account != null && domain?.connectionId == account.connectionId) ZoneScope(account, domain.id) else null
+                                val target = matchedDnsDomain?.let { domain ->
+                                    account?.let { ZoneScope(it, domain.id) }
+                                }
                                 val error = zonePageState.error
                                 Column(Modifier.fillMaxWidth().padding(20.dp)) {
                                     if (zonePageState.loading || error == null) {
-                                        Text("正在读取域名与 DNS…")
+                                        Text("正在读取域名与 DNS…", Modifier.testTag("dns-zone-loading"))
                                     } else {
                                         Notice(error)
                                         if (target != null) TextButton(onClick = { management.zones.onIntent(ZoneIntent.Open(target)) }) {
@@ -989,10 +1068,12 @@ fun FlareGoApp(
                                         }
                                     },
                                     selectedTab=zoneTab,onTabChanged={zoneTab=it}),Modifier.consumeWindowInsets(padding),searchQuery,dnsContent)
-                            } else DnsScreen(state, searchQuery) {
-                                    state.domain?.let { domain ->
+                            } else if (matchedDnsDomain != null) DnsScreen(state, searchQuery) {
+                                    matchedDnsDomain.let { domain ->
                                         dialog = DialogState.Edit(domain, it)
                                     }
+                                } else Column(Modifier.fillMaxWidth().padding(20.dp)) {
+                                    Text("正在读取域名与 DNS…", Modifier.testTag("dns-zone-loading"))
                                 }
                             Page.RESOURCE -> if (workerRelease != null && workerBrowser != null) {
                                 val workerPages = rememberSaveableStateHolder()
@@ -1093,12 +1174,13 @@ fun FlareGoApp(
                                 )
                             Page.JOBS -> JobsScreen(state, searchQuery, jobDetails, reconcileTask)
                             Page.BUY -> if (registrar != null) {
-                                val registrarState by registrar.state.collectAsState()
                                 com.flarego.ui.registrar.DomainRegisterPage(
-                                    registrarState,
-                                    registrar::onIntent,
+                                    state = rawRegistrarState ?: RegistrarSearch(),
+                                    onIntent = safeRegistrarIntent,
                                     onOpenConsole = { openConsole(Page.BUY) },
                                     demo = state.selected?.demo == true,
+                                    accountName = state.selected?.name,
+                                    expectedScope = account,
                                 )
                             } else Column(Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 12.dp)) {
                                 // No registrar wired: say so instead of showing a purchase flow

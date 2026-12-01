@@ -79,7 +79,7 @@
 | 功能 | 当前实现 |
 | --- | --- |
 | 云账号 | 仅 API Token：验证后自动发现并连接账号（多账号点选、受限 Token 可手填 Account ID 只读验证），支持切换、断开，本机加密保存；旧 OAuth 记录保留并标记需要 Token |
-| 域名 | Zone 列表／详情／创建／单字段编辑／完整名称确认删除／activation；显示 nameservers 与 pending，区别于域名注册；列表底部「搜索并注册域名」进入只读域名搜索 |
+| 域名 | Zone 列表／详情／创建／单字段编辑／完整名称确认删除／activation；显示 nameservers 与 pending，区别于域名注册；注册商目录与托管 Zone 分列；支持搜索、实时核价、确认购买、手动核对注册结果与到期日 |
 | DNS | 21 类型领域表单、列表／详情／过滤／分页；差量 PATCH、独立 PUT、批量预览确认与只读核对；未知 raw 保留只读 |
 | DNS 文件与扫描 | 系统文档授权的 BIND 导入／原字节导出、扫描触发／候选审核／usage／DNS Settings；导入未知或部分结果不重放 |
 | DNSSEC 与 Zone 设置 | 状态／ZSK 读取、独立风险确认、固定设置目标／Universal SSL／基础清缓存；按实际权限、editable 和已证资格拒绝不支持的写入 |
@@ -95,7 +95,7 @@ P1 主线的账号发现、现代／显式旧 Workers、两种账单来源与历
 
 Workers 详情沿用现有 `Workers Scripts Read` 权限，不追加权限、不读取源码或 Secret。现代目录先通过[脚本搜索](https://developers.cloudflare.com/api/resources/workers/subresources/scripts/methods/search/)核对 Worker ID 与脚本名，不能唯一确认就不发部署或版本请求。线上分配以[部署列表](https://developers.cloudflare.com/api/resources/workers/subresources/scripts/subresources/deployments/methods/list/)首条为准，不等同于[最新创建版本](https://developers.cloudflare.com/api/resources/workers/subresources/scripts/subresources/versions/methods/list/)，也不是实测请求量。此次只读，不支持发布、回滚、预览部署或流量指标。
 
-已有 R2、KV、D1 入口和合成测试不代表真实云端生产资格；缺证或未授权的操作仍不可执行。R2 S3 分片、未放行的迁移能力不计入当前生产范围。详见[开发进度及验证边界](docs/development-progress.md)。真实域名注册和 Worker 发布仍通过官方控制台完成。域名注册搜索已实现只读 discovery（`GET /accounts/{id}/registrar/domain-search`，入口：域名页底部「搜索并注册域名」），结果只是缓存建议、需在官方控制台确认可用性与价格；该只读搜索由 API Token 的 Registrar 权限决定：Token 具备相应读取权限时按需调用，403 时页面显示准确缺权限提示；旧 OAuth 连接无法使用（已停用）。演示连接返回三条示例候选。注册（`POST /registrar/registrations`）未实现，App 内不会提交注册也不会扣款，真实云未验证。当前 Android 不预置演示账号。其他云厂商尚未接入。
+已有 R2、KV、D1 入口和合成测试不代表真实云端生产资格；缺证或未授权的操作仍不可执行。R2 S3 分片、未放行的迁移能力不计入当前生产范围。详见[开发进度及验证边界](docs/development-progress.md)。Worker 发布仍通过官方控制台完成。Registrar 的搜索建议来自真实 API（旧版本已经接入），不能作为可用性或付款依据。点选具体域名后实时核价；确认后还会核对当前账号的 Registrar 管理权限并重新检查价格，才会申请注册 1 年，明确关闭自动续费。成功后从账号默认付款方式扣款且不可退款。App 不自动重试付款；网络中断、处理中或暂停时只手动查询注册状态。到期日来自注册商而非托管 Zone；续费必须到官方账号的域名管理页付款，回 App 刷新到期日。仅在同账号存在同名、已激活且未暂停的 Zone 时进入已有 DNS 管理。演示路径完全离线；真实扣款、真实账号权限与生产 DNS 写入未做验收。当前 Android 不预置演示账号。其他云厂商尚未接入。
 
 真实连接不会用示例数据补齐缺失结果；没有可用预估费用时显示未知。用户级账单可能包含其他账号，不能作为当前账号的月度费用汇总。当前 API 行为通过隔离测试验证，尚未使用真实云账号完成端到端验收。
 
@@ -227,7 +227,7 @@ python3 -m http.server 4173 --bind 127.0.0.1
 
 ## 后续方向
 
-- Cloudflare 深度管理：真实域名注册、受控 Workers 发布与回滚，以及 R2／KV／D1 缺证操作的生产验证。
+- Cloudflare 深度管理：真实账号 Registrar 能力验收、受控 Workers 发布与回滚，以及 R2／KV／D1 缺证操作的生产验证。
 - 补充证书、缓存、安全规则、用量、订阅和费用能力。
 - 接入 AWS、Google Cloud、Microsoft Azure、阿里云与腾讯云适配器。
 - 根据需求扩展桌面／iOS 客户端，以及可选的后台同步与团队协作。

@@ -31,10 +31,11 @@ class CloudflareTransport internal constructor(
     private val client: OkHttpClient,
     // Test-only observation seam; production uses the default null.
     private val onSensitiveBody: ((SensitiveBytesBody) -> Unit)? = null,
-) : HttpTransport {
+) : DispatchGuardedTransport {
     constructor(token: String) : this(token, cloudflareHttpClient())
 
-    override suspend fun execute(request: HttpRequest): HttpResponse {
+    override suspend fun execute(request: HttpRequest): HttpResponse = executeAtDispatch(request) {}
+    override suspend fun executeAtDispatch(request: HttpRequest, beforeDispatch: () -> Unit): HttpResponse {
         val owned = OwnedResources(request.payload)
         var primary: Throwable? = null
         try {
@@ -46,7 +47,7 @@ class CloudflareTransport internal constructor(
                         onSensitiveBody?.invoke(sensitive)
                     },
                 )
-            return runCloudflareCall(call, owned) { response ->
+            return runCloudflareCall(call, owned, beforeDispatch) { response ->
                 HttpResponse(
                     response.code,
                     readBounded(response.body, job),

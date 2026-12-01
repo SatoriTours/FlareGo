@@ -23,7 +23,7 @@ class P2CoverageTest {
         val historic=json(mappingPath)
         assertEquals("d98a266622f608d1527658b12b6d823b47d5bb997acc798c2955f724de9df2c1",sha(Files.readAllBytes(root.resolve(mappingPath))))
         val current=json("docs/cloudflare-audit/d1-runtime-support-2026-10-25.json")
-        return JsonObject(historic + ("source_sha256" to current.getValue("p2_current_source_sha256")))
+        return JsonObject(historic + ("source_sha256" to m1CurrentSourceClaims(root,current.getValue("p2_current_source_sha256").jsonObject,1)))
     }
     private fun sha(bytes:ByteArray)=MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
     private fun JsonObject.text(key:String)=getValue(key).jsonPrimitive.content
@@ -99,10 +99,10 @@ class P2CoverageTest {
         val reviewed=expectedIds(rows)+reviewedLaterBatchIds()+workerReleaseReadActions
         assertEquals(reviewed,actual.keys,"Missing route or unreviewed extra action (including writes)")
         assertEquals(reviewed.size,actual.size)
-        // Historical 132 plus the five read-only Worker release actions.
-        assertEquals(137,reviewed.size,"The current reviewed registry is exactly 137 operations")
-        assertEquals(68,actual.values.count { it.jsonObject.text("semantics")=="READ" },"Exact current READ count")
-        assertEquals(69,actual.values.count { it.jsonObject.text("semantics")=="WRITE" },"Exact current WRITE count")
+        // Historical 132 plus five Worker reads and five additional Registrar actions.
+        assertEquals(142,reviewed.size,"The current reviewed registry is exactly 142 operations")
+        assertEquals(72,actual.values.count { it.jsonObject.text("semantics")=="READ" },"Exact current READ count")
+        assertEquals(70,actual.values.count { it.jsonObject.text("semantics")=="WRITE" },"Exact current WRITE count")
         val p1=json("docs/cloudflare-audit/p1-runtime-support-2026-10-16.json").getValue("operations").jsonObject
         val candidateIds=rows.map { it.getValue("operation_id") }.toSet()
         for((id,value) in p1.filterKeys { it !in candidateIds }) {

@@ -235,54 +235,68 @@ class FlareGoViewModel internal constructor(
         },managementPlatform=ManagementPlatformPorts(managementPlatformOwner.files,operationDispatcher),readCache=localDatabase.readSnapshots)
     val management get()=operationRuntime.management
 
-    /**
-     * Read-only Registrar search wiring.
-     *
-     * The account is resolved back to an owned connection here, so a forged or stale scope can
-     * never reach the provider. Real connections use the same credential gateway as every other
-     * read; demo connections return clearly marked sample rows and never touch the network.
-     * Registration is not wired at all: there is no write path to expose.
-     */
-    private fun registrarConnection(account: AccountScope): Connection? {
-        if (!::controllerRef.isInitialized) return null
-        return controllerRef.state.value.connections.firstOrNull {
-            it.id == account.connectionId && it.accountId == account.accountId
+    private val realOrders = AndroidRegistrarJournal(application, demo = false)
+    private val demoOrders = AndroidRegistrarJournal(application, demo = true)
+    private val demoRegistrars = mutableMapOf<AccountScope, DemoRegistrar>()
+
+    private fun registrarConnection(account: AccountScope): Connection? =
+        if (!::controllerRef.isInitialized) null else controllerRef.state.value.run {
+            selected?.takeIf { it in connections && it.id == account.connectionId && it.accountId == account.accountId }
         }
+    private fun registrarOwner(account: AccountScope) = registrarConnection(account)
+        ?: throw CloudFailure(CloudFailureCode.SCOPE_MISMATCH, "当前连接或账号已变化")
+    private fun registrarEnabled(account: AccountScope): Boolean = registrarConnection(account)?.let {
+        it.demo || ProductAccess.registrarReadable(credentialKind(it), demo = false)
+    } == true
+    private fun registrarStamp(account: AccountScope) = registrarConnection(account)?.let {
+        val revision = if (it.demo) 0L else managementPlatformOwner.currentCredentialStamp(it)?.revision ?: return@let null
+        controllerRef.operationEpoch to revision
     }
-
-    private fun registrarEnabled(account: AccountScope): Boolean {
-        val connection = registrarConnection(account) ?: return false
-        // A Token connection may call the registered read-only discovery endpoint on demand; an
-        // OAuth connection can only ask when a confirmed Registrar scope is actually configured.
-        return ProductAccess.registrarReadable(credentialKind(connection), demo = connection.demo)
+    private fun demoRegistrar(account: AccountScope, connection: Connection) = demoRegistrars.getOrPut(account) {
+        DemoRegistrar(connection, operationRuntime.demoRegistrarDns(account), demoOrders)
     }
-
-    private suspend fun registrarSearch(account: AccountScope, keyword: String, limit: Int): List<RegistrarCandidate> {
-        val connection = registrarConnection(account)
-            ?: throw CloudFailure(CloudFailureCode.SCOPE_MISMATCH, "该资源不属于当前连接或账号，请切换账号后重试")
-        if (connection.demo) {
-            val base = keyword.ifBlank { "example" }
-            return listOf(".com" to "8.57", ".dev" to "10.11", ".app" to "11.00")
-                .take(limit.coerceIn(1, 3))
-                .map { (suffix, cost) ->
-                    RegistrarCandidate(
-                        name = if (base.endsWith(suffix)) base else base + suffix,
-                        registrable = true,
-                        tier = "standard",
-                        currency = "USD",
-                        registrationCost = "示例 $cost",
-                        renewalCost = "示例 $cost",
-                        reason = "示例数据 · 未调用云 API",
-                    )
+    private fun registrarSession(account: AccountScope): RegistrarSession {
+        val connection = registrarOwner(account)
+        if (connection.demo) return demoRegistrar(account, connection)
+        val stamp = registrarStamp(account)
+        fun guard() {
+            if (stamp == null || registrarStamp(account) != stamp || !registrarEnabled(account))
+                throw CloudFailure(CloudFailureCode.SCOPE_MISMATCH, "当前连接或凭据已变化")
+        }
+        suspend fun transport(): HttpTransport {
+            guard()
+            val token = withContext(operationDispatcher) { credentials.token(connection.id) }
+                ?: throw CloudFailure(CloudFailureCode.PERMISSION_REQUIRED, "当前连接需要 API Token")
+            guard()
+            return transportForToken(token)
+        }
+        val guarded = object : com.flarego.core.cloudflare.DispatchGuardedTransport {
+            override suspend fun execute(request: com.flarego.core.cloudflare.HttpRequest) =
+                transport().execute(request).also { guard() }
+            override suspend fun executeAtDispatch(request: com.flarego.core.cloudflare.HttpRequest, beforeDispatch: () -> Unit): com.flarego.core.cloudflare.HttpResponse {
+                val delegate = transport() as? com.flarego.core.cloudflare.DispatchGuardedTransport
+                    ?: throw CloudException("当前传输不能安全启动购买；未发送注册请求")
+                return delegate.executeAtDispatch(request) {
+                    // Thread-safe selected connection/epoch and synchronized credential revision.
+                    if (stamp == null || registrarStamp(account) != stamp)
+                        throw CloudException("当前连接或凭据已变化；未发送注册请求")
+                    beforeDispatch()
                 }
+            }
         }
-        return com.flarego.core.cloudflare.registrar.CloudflareRegistrarClient(connection, gateway(connection))
-            .search(account, keyword, limit)
+        return com.flarego.core.cloudflare.registrar.CloudflareRegistrarClient(connection, CloudflareGateway(guarded),
+            elapsedMs = android.os.SystemClock::elapsedRealtime, utcMs = System::currentTimeMillis)
     }
-
-    /** Bound by the UI to the selected account; every result carries the cached-data notice. */
+    private suspend fun registrarSearch(account: AccountScope, keyword: String, limit: Int): List<RegistrarCandidate> {
+        return registrarSession(account).search(account, keyword, limit)
+    }
     val registrar = com.flarego.core.application.registrar.RegistrarController(
         viewModelScope, ::registrarSearch, ::registrarEnabled, System::currentTimeMillis,
+        elapsedMs = android.os.SystemClock::elapsedRealtime, session = ::registrarSession,
+        journal = { if (registrarOwner(it).demo) demoOrders else realOrders },
+        context = ::registrarStamp, demo = { registrarConnection(it)?.demo == true },
+        openDns = { zone -> controllerRef.openRegistrarZone(zone) },
+        currencySupported = { code -> runCatching { java.util.Currency.getInstance(code).defaultFractionDigits >= 0 }.getOrDefault(false) },
     )
     private fun actualR2Context(): com.flarego.ui.r2.R2BrowserContext? {
         if (!::controllerRef.isInitialized) return null
@@ -904,6 +918,7 @@ class FlareGoViewModel internal constructor(
     }
 
     override fun onCleared() {
+        realOrders.close(); demoOrders.close()
         extendedAdapter.close()
         r2Browser.close()
         r2Documents.close()

@@ -167,6 +167,11 @@ fun interface HttpTransport {
     suspend fun execute(request: HttpRequest): HttpResponse
 }
 
+/** A transport with an explicit last-mile gate, after queueing and immediately before starting the call. */
+interface DispatchGuardedTransport : HttpTransport {
+    suspend fun executeAtDispatch(request: HttpRequest, beforeDispatch: () -> Unit): HttpResponse
+}
+
 fun encodePath(value: String): String =
     value.encodeToByteArray().joinToString("") { byte ->
         val n = byte.toInt() and 255

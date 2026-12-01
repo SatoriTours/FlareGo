@@ -23,6 +23,15 @@ class CloudflareZoneClient(private val connection: Connection, private val gatew
         return CloudPage(items, metadata.next, metadata.total)
     }
 
+    internal suspend fun forRegistrar(account: AccountScope, name: String): ZoneDetails? {
+        ScopeGuard.requireOwned(account, connection)
+        val root = readEnvelope(gateway, "zones-get", "/zones?account.id=${encodePath(account.accountId)}&name=${encodePath(name)}&per_page=5")
+        val rows = root["result"] as? JsonArray ?: throw invalidResponse(false)
+        val row = rows.singleOrNull() as? JsonObject ?: return null
+        if (row["paused"] != JsonPrimitive(false)) return null
+        return decode(row, account, null, false).takeIf { it.name.equals(name, true) && it.status == "active" && !it.paused }
+    }
+
     override suspend fun get(scope: ZoneScope): ZoneDetails {
         ScopeGuard.requireOwned(scope, connection)
         val root = readEnvelope(gateway, "zones-0-get", locator(scope))

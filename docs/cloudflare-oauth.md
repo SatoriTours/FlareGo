@@ -13,7 +13,7 @@
 > - **保存结果三态**（`SAVED / NOT_SAVED / STATE_UNCERTAIN`）：`NOT_SAVED` 表示已恢复到连接前状态、可重试；`STATE_UNCERTAIN` 表示可能已写入部分内容，App 会**失败关闭**——丢弃本次 Token、不自动重试、该账号按「需要重新配置」处理并停止发起请求，直到重新连接确认。写入抛异常不会被当作"未写入"（SharedPreferences 先改内存后 commit），因此所有抛错路径都会先尝试受保护补偿。
 > - 断开仍只删本机凭据；云端 Token 由用户自行在 Cloudflare 控制台吊销。
 >
-> **Token 能力边界**：按凭据类型决定。Token 可尝试全部已登记只读目录（含账号账单历史与 Registrar 只读搜索），单个产品 403 只报该产品；写入仍需既有 verify／Token details／permission-group／owner 证明链。发票 PDF／Alpha 受限用量不在范围。真实云验收仍未完成。
+> **Token 能力边界**：按凭据类型决定。Token 可尝试全部已登记只读目录（含账号账单历史与 Registrar 搜索和注册目录），单个产品 403 只报该产品；写入仍需既有 verify／Token details／permission-group／owner 证明链。发票 PDF／Alpha 受限用量不在范围。真实云验收仍未完成。
 
 ## 历史：一次只读授权（OAuth，已停用）
 
@@ -43,7 +43,7 @@ offline_access
 
 本方案不申请 D1、Workers 内容或写权限，**也不申请任何账单 scope**（见下节"账单读取（Billing）权限现状"）。D1 与账单入口显示当前未启用，不发送目录/后台加载请求，不计入刷新失败；演示连接仍按全部产品提供示例数据，已有连接与已有数据不受影响。总览正常刷新四类目录（域名、Workers、KV、R2），DNS 在域名内读取。
 
-域名注册搜索已实现**只读 discovery**（代码与 UI 就绪，默认关闭）：`GET /accounts/{id}/registrar/domain-search`，入口在域名页底部「搜索并注册域名」，结果只是缓存建议，页面固定提示「搜索结果为缓存数据，注册前需在官方控制台确认可用性与价格」。因 Registrar 的 OAuth scope ID 未确认（见下节），真实账号走「域名搜索需要具备 Registrar 读取权限」分支且**不发请求**；演示连接返回三条示例候选。注册（`POST /registrar/registrations`）未实现，App 内不会提交注册、不会扣款。
+域名页的真实 API Token 连接按需调用 Registrar 的 domain-search、domain-check 和注册目录读取。购买需独立核实 Token 身份、策略、实际权限组目录中账号级 Registrar Domains Admin 与账号资源范围；无权、不能自省或策略不明时不提交。读取自省详情至少需用户级 API Tokens Read 或账号级 Account API Tokens Read，并不需要授权修改 Token。搜索与核价成功不是写权限证明。默认只读模板不追加 Registrar；旧 OAuth 也不会发送请求。详见 [Registrar 运行边界](registrar.md)。
 
 Actions 只注入公开 Client ID 与回调 URL，不再注入 `flarego.oauthScopes`，历史 Gradle scope 配置不再控制请求。缺少客户端配置时仍禁用授权入口；不会回退到手动 Token。客户端七项范围截图不等于真实接口验收通过，实际浏览器授权、App Links、续期和支持产品读取仍需签名 APK 验证。
 
@@ -65,8 +65,7 @@ Actions 只注入公开 Client ID 与回调 URL，不再注入 `flarego.oauthSco
 - Registrar 的 API 端点在官方参考中确认存在，例如只读搜索 `GET /accounts/{account_id}/registrar/domain-search` 与注册 `POST /accounts/{account_id}/registrar/registrations` — <https://developers.cloudflare.com/api/resources/registrar/>。官方「Registrar API」指南给出的前提是 **API Token** 具备 Registrar 权限，并需要账号已配置账单资料等 — <https://developers.cloudflare.com/registrar/registrar-api/>。
 - 权限名侧：API Token 创建界面提供 `Registrar Domains: Admin` 与 `Registrar Sandbox Domains: Admin` 这类权限项（社区 issue 亦记录该界面现状与文档兼容性表不一致）— <https://github.com/cloudflare/cloudflare-docs/issues/32939>。**这只证明 Token 权限名存在，不等于 OAuth scope ID。**
 - OAuth 侧：用户在 Manage Account → OAuth clients 的 scope 选择中确实能看到 Registrar Domains Admin/Read 与 Registrar Sandbox Domains Admin/Read 条目，但**准确的点号 scope ID 未确认**；OAuth 客户端会按 `GET /oauth/scopes` 校验 scope 字符串，猜错会被拒绝（<https://developers.cloudflare.com/api/resources/iam/subresources/oauth_scopes/methods/list/>，需认证，本调查未用凭据读取）。早先文档中"Registrar 不提供 OAuth"的说法同样未获证实，已删除。
-- 当前结论：**App 不请求 Registrar scope**（`CloudflareOAuthReadProfile.registrarScope` 为 `null`），真实账号的域名搜索走「域名搜索需要具备 Registrar 读取权限」分支且不发任何请求（API Token 路径下由该 Token 的实际权限决定），只提供跳官方控制台；演示连接返回三条示例候选。这属于能力边界，不是已支持功能。
-- 待确认项与后续：需要在 `GET /oauth/scopes` 或 OAuth 客户端里取得 Registrar 只读范围的准确点号 ID，填入 `registrarScope` 后重新授权，并用真实账号验证 domain-search 是否被授权（"填了常量"不等于可用）。若 OAuth 侧无法提供该范围，App 内真实搜索无法通过 OAuth 实现；是否另设仅限 Registrar 的 API Token 连接需单独评审，当前不做，也不新增 Global API Key 支持。
+- 旧 OAuth 不发 Registrar 请求；这与当前 API Token 可按服务端权限访问 Registrar 是两条不同的路径。FlareGo 不支持 Global API Key。
 
 ## 历史：仅跳转授权的连接流程（OAuth，2026-10-31，已停用）
 

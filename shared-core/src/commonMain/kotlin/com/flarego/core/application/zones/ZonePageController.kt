@@ -199,7 +199,7 @@ class ZonePageController(
         val stamp=try { context(scope) } catch(_:Exception) { clearError();return }
         val read=++generation;invalidate(true)
         mutable.update { it.copy(loading=true,editorTarget=null,editorMode=null,draft=null,
-            selected=if(mode==null) it.zones.firstOrNull { zone -> zone.ref==scope } ?: it.selected else it.selected) }
+            selected=if(mode==null) it.zones.firstOrNull { zone -> zone.ref==scope } else it.selected) }
         appScope.launch {
             try {
                 val result=requireDnsZone(session(scope).get(scope),scope)

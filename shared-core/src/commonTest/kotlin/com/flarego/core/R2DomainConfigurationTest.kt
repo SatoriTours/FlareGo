@@ -156,9 +156,9 @@ class R2DomainConfigurationTest {
         }
         assertEquals(RiskLevel.DESTRUCTIVE, ActionPolicies.policy("r2-delete-custom-domain")!!.risk)
         // The live count includes the Worker release reads; the exact domain per-action sets above stay unchanged.
-        assertEquals(137, ActionPolicies.registry.registrations.size)
-        assertEquals(68, ActionPolicies.registry.registrations.values.count { it.policy.semantics == ActionSemantics.READ })
-        assertEquals(69, ActionPolicies.registry.registrations.values.count { it.policy.semantics == ActionSemantics.WRITE })
+        assertEquals(142, ActionPolicies.registry.registrations.size)
+        assertEquals(72, ActionPolicies.registry.registrations.values.count { it.policy.semantics == ActionSemantics.READ })
+        assertEquals(70, ActionPolicies.registry.registrations.values.count { it.policy.semantics == ActionSemantics.WRITE })
     }
 
     // ------------------------------------------------------------------ locator vocabulary

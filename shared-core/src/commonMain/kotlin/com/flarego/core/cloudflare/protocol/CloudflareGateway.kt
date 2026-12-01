@@ -41,14 +41,20 @@ class CloudflareGateway(
      * match the registered method/path template is rejected with a stable error
      * before the transport is called at all.
      */
-    suspend fun send(actionKey: String, request: HttpRequest): HttpResponse {
+    suspend fun send(actionKey: String, request: HttpRequest, beforeDispatch: (() -> Unit)? = null): HttpResponse {
         val registration = policies.registration(actionKey) ?: throw unknownAction()
         if (!registration.matches(request.method, request.path)) throw policyMismatch()
         // The catalog protection header is admitted only for the reviewed create-job POST and only
         // with its fixed value. A GET/other route or any other value is refused before the wire.
         if (!isCatalogCheckHeaderAdmitted(actionKey, request.method, request.headers)) throw policyMismatch()
-        var response = transport.execute(request)
         val policy = registration.policy
+        // Financial registration is never handed to a transport which cannot guard the actual send.
+        if (actionKey == "registrar-domain-registration-create") {
+            val guarded = transport as? com.flarego.core.cloudflare.DispatchGuardedTransport ?: throw policyMismatch()
+            return guarded.executeAtDispatch(request, beforeDispatch ?: throw policyMismatch())
+        }
+        if (beforeDispatch != null) throw policyMismatch()
+        var response = transport.execute(request)
         if (policy.semantics != ActionSemantics.READ) return response
         if (!policy.retry.enabled || response.status != RETRYABLE_STATUS || !isRepeatable(request)) return response
         var spentMs = 0L

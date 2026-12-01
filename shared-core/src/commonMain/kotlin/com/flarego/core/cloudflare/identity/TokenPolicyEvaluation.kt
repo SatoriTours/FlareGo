@@ -68,7 +68,7 @@ internal object TokenPolicyEvaluation {
     }
     fun token(row: JsonObject, verified: AuthorityIdentity,
               resourceParser: ((JsonObject) -> List<AuthorityResource>)? = null): AuthorityToken {
-        val display = setOf("name", "creator_email_at_creation", "issued_on", "last_used_on", "modified_on", "provisioner_id", "provisioner_type")
+        val display = setOf("name", "creator_email_at_creation", "issued_on", "last_used_on", "modified_on", "provisioner_id", "provisioner_type", "token_prefix", "token_suffix")
         if (row.keys.any { it !in display + setOf("id", "status", "not_before", "expires_on", "condition", "policies") }) fail(WriteAuthorityReason.UNKNOWN_POLICY)
         for (name in display) if (row.containsKey(name)) {
             if (name == "provisioner_id" && row[name] == JsonNull) continue

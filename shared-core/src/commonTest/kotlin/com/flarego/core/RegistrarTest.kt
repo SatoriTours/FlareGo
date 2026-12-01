@@ -23,7 +23,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.*
 
-/** Read-only Registrar discovery: parsing, input bounds, ownership, policy and state guards. */
+/** Registrar discovery: parsing, input bounds, ownership, policy and state guards. */
 class RegistrarTest {
     private val connection = Connection("local", "Cloudflare", "account-one")
     private val account = AccountScope("local", "account-one")
@@ -44,6 +44,13 @@ class RegistrarTest {
         bound: Connection = connection,
         send: suspend (HttpRequest) -> HttpResponse,
     ) = CloudflareRegistrarClient(bound, CloudflareGateway(HttpTransport(send)))
+
+    @Test fun authoritativeCheckMustMatchRequestedDomain() = runTest {
+        val failure = assertFailsWith<CloudFailure> {
+            client { ok(domains(row("other.com"))) }.check(account, "example.com")
+        }
+        assertEquals(CloudFailureCode.INVALID_RESPONSE, failure.code)
+    }
 
     @Test fun searchMapsCandidatesAndKeepsLexicalPrices() = runTest {
         val paths = mutableListOf<String>()
@@ -133,7 +140,7 @@ class RegistrarTest {
         assertFalse(failure.publicMessage.contains("synthetic-provider-private-marker"))
     }
 
-    @Test fun onlyTheReadSearchIsRegisteredAndRegistrationCanNeverBeSent() = runTest {
+    @Test fun searchKeyCannotBeUsedToSendOtherMethodsOrRoutes() = runTest {
         val policy = assertNotNull(ActionPolicies.policy(CloudflareRegistrarClient.ACTION_KEY))
         assertEquals(ActionSemantics.READ, policy.semantics)
         assertEquals(ResponseKind.ENVELOPE_JSON, policy.responseKind)

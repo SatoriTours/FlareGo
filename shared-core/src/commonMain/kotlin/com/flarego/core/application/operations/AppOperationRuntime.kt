@@ -341,6 +341,11 @@ class AppOperationRuntime(
         if(owner !in state.connections) throw invalidInputFailure()
         return com.flarego.core.application.management.ManagementContext(owner,selectionEpoch(),credentialRevision(owner.id))
     }
+    fun demoRegistrarDns(account: AccountScope): com.flarego.core.demo.DemoDnsManagement {
+        val owner = managementContext(account).connection
+        require(owner.demo)
+        return examples.getOrPut(owner) { com.flarego.core.demo.DemoDnsManagement(owner) }
+    }
     private suspend fun managementSession(scope:CloudScope):ManagementServices {
         val before=managementContext(scope)
         val result=if(before.connection.demo) {

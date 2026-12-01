@@ -1,0 +1,10 @@
+# Cloudflare Registrar：当前运行边界
+
+- 真实连接按当前所选账号调用 API；旧 OAuth、无 Token 或已切换的凭据不用于购买。默认只读模板不包含 Registrar。要在 App 购买，需可自省的 Token 明确授予目标账号的 Registrar Domains Admin；DNS、账单或 Sandbox 权限不能代替。用户级 Token 还需 [API Tokens Read](https://developers.cloudflare.com/api/resources/user/subresources/tokens/methods/get/)（账号级 Token 为 [Account API Tokens Read](https://developers.cloudflare.com/api/resources/accounts/subresources/tokens/methods/get/)），用于核对 Token 详情和权限；前后缀标识不参与授权，也不显示或保存。还需先在官网设置默认付款方式、联系人并接受注册协议。不提供自动扩权、Global API Key 或沙箱到生产的回退。
+- 搜索建议来自 `GET domain-search`，不是报价或可用性保证。点选具体域名调用 `POST domain-check`。确认付款时再次读取权限、核价，只有同一账号、同一域名、标准价格、币种、首年及续费价完整且未变，且首份报价仍在 60 秒内才提交。报价时限和 30 秒的写权限租约使用计入设备休眠的单调时钟；Token 的 UTC 生效和失效时间另行核验，回拨系统时钟不会延长已观察到的剩余租约。提交固定 `years: 1, auto_renew: false`。Cloudflare 没有给标准注册提供锁价或最高限价参数，核价不是保留域名或锁价合同。
+- 实际网络调用的 IO 线程在发送前复核报价、购买权限租约和连接身份；本机 SQLite 原子占用同一 Cloudflare 账号和域名（断开、改用另一条本机连接或重启不会重新提交）。若 SQLite 等待或落盘后复核失效且仍未开始发送，则撤回本次占位，允许重新核价、重新确认；一旦可能发出或进程中断，保留占位。201、202、暂停、阻塞、失败分开处理；超时或无法验证响应时保留「未确定」，只允许手动 GET registration-status，不跟随回包中的链接。明确要求注册人确认邮件时显示该步骤，未知动作请用户到官方域名管理页核对，不展示供应商自由文本、邮箱地址或链接。被拒或失败的订单也不自动解锁；需要再次下单应先在官网核对。本机屏障不跨设备或卸载生效。
+- `GET registrations` 分页列出当前账号自有注册，与 Zone 目录无关。App 不设置自动续费、不调用手动续费 API；用户到官网账号域名管理页选择域名，核对期限和费用后付款，返回 App 后用 `GET registrations/{domain}` 刷新到期日。仅跳转、未知日期、日期未变均不表示已续费。
+- 进入 DNS 前按当前账号和完整域名读取 Zone，拒绝未激活、暂停、账号错误、无权限或匹配不唯一；不为真实新购域名自动创建 Zone、改 NS 或写 DNS。进入后的记录增删改复用已有权限与预览。
+- 演示使用独立本机订单库和内存注册商，DNS 使用同一连接已有的离线管理会话，不读真实凭据、不访问官网、不产生真实账单。演示续费后的到期日与示例 DNS 编辑是会话内数据，不代表云端操作。
+
+依据：[Registrar 指南](https://developers.cloudflare.com/registrar/registrar-api/)、[API 参考](https://developers.cloudflare.com/api/resources/registrar/)、[创建和工作流响应](https://developers.cloudflare.com/api/resources/registrar/subresources/registrations/methods/create/)、[注册列表](https://developers.cloudflare.com/api/resources/registrar/subresources/registrations/methods/list/)、[注册详情](https://developers.cloudflare.com/api/resources/registrar/subresources/registrations/methods/get/)。代码接入不等于已通过真实授权或扣款验收；未执行生产购买。

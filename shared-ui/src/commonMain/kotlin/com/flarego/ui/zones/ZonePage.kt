@@ -34,7 +34,8 @@ fun ZonePage(
     dnsContent: @Composable (ZoneDetails) -> Unit = {},
     initialDns: Boolean = false,
     onRegisterDomain: (() -> Unit)? = null,
- ) = ZonePageContent(state,onIntent,modifier,null,query,dnsContent,onRegisterDomain,initialDns)
+    registrarContent: (@Composable () -> Unit)? = null,
+ ) = ZonePageContent(state,onIntent,modifier,null,query,dnsContent,onRegisterDomain,initialDns,registrarContent)
 
 /** Required slots keep the original trailing-lambda overload source-compatible. */
 @Composable
@@ -46,7 +47,8 @@ fun ZonePage(
     query:String="",
     dnsContent:@Composable (ZoneDetails)->Unit = {},
     onRegisterDomain:(()->Unit)?=null,
-) = ZonePageContent(state,onIntent,modifier,slots,query,dnsContent,onRegisterDomain)
+    registrarContent:(@Composable () -> Unit)?=null,
+) = ZonePageContent(state,onIntent,modifier,slots,query,dnsContent,onRegisterDomain,registrarContent = registrarContent)
 
 @Composable
 private fun ZonePageContent(
@@ -54,6 +56,7 @@ private fun ZonePageContent(
     slots:ZoneManagementSlots?,query:String,dnsContent:@Composable (ZoneDetails)->Unit,
     onRegisterDomain:(()->Unit)?=null,
     initialDns: Boolean = false,
+    registrarContent: (@Composable () -> Unit)? = null,
 ) {
     val account = state.account
     val editorMode = state.editorMode
@@ -114,6 +117,7 @@ private fun ZonePageContent(
                     Column(
                         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 8.dp)
                     ) {
+                        registrarContent?.invoke()
                         DirectoryHeading("已托管", Modifier.padding(horizontal = 20.dp, vertical = 6.dp))
                         if (query.isNotBlank()) {
                             Text(
@@ -180,13 +184,13 @@ private fun ZonePageContent(
                                 Text("刷新 Zone")
                             }
                         }
-                        if (onRegisterDomain != null) Row(
+                        if (registrarContent == null && onRegisterDomain != null) Row(
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
                             horizontalArrangement = Arrangement.Center,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             // A Zone list is not a registrar catalogue; this opens the separate
-                            // read-only search page instead of mixing purchase into this list.
+                            // registrar search & purchase page instead of mixing purchase into this list.
                             TextButton(
                                 onClick = onRegisterDomain,
                                 modifier = Modifier.testTag("zone-open-registrar"),

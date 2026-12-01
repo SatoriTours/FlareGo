@@ -37,7 +37,7 @@ class AppController(
     fun bindManagement(pages: com.flarego.core.application.management.CloudflareManagement) { management = pages }
     private val sessions = mutableMapOf<String, CloudSession>()
     private val sessionVersions = mutableMapOf<String, Int>()
-    private var uiEpoch = 0
+    @kotlin.concurrent.Volatile private var uiEpoch = 0
     private var revision = 0
     private var dnsRevision = 0
     private var objectReturnPage: Page? = null
@@ -294,6 +294,15 @@ class AppController(
         mutable.update { it.copy(page = Page.DNS, domain = domain, dns = emptyList(), error = null) }
         if (!managed) loadDns(domain)
         recordVisit(RecentVisit.Zone(domain))
+    }
+
+    /** Invoked after a fresh exact-name zone lookup, never by guessing an inventory id. */
+    fun openRegistrarZone(zone: ZoneDetails) {
+        val source = state.value.page
+        if (source !in setOf(Page.BUY, Page.DOMAINS) || zone.ref.account != account(state.value.selected) ||
+            zone.status != "active" || zone.paused) return
+        openDomain(Domain(zone.ref.zoneId, zone.name, zone.status, zone.ref.connectionId), fromHome = false, managed = true)
+        objectReturnPage = source
     }
 
     fun openManagedZone(ref: ZoneScope, page: com.flarego.core.application.zones.ZonePageState) {
