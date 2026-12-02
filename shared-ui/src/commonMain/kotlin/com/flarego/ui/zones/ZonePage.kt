@@ -18,6 +18,7 @@ import com.flarego.ui.DirectoryGroup
 import com.flarego.ui.DirectoryHeading
 import com.flarego.ui.zoneStatusLabel
 import com.flarego.ui.Muted
+import com.flarego.ui.Notice
 import com.flarego.ui.EmptyState
 import com.flarego.ui.Pill
 import com.flarego.ui.management.ZoneManagementSlots
@@ -83,12 +84,13 @@ private fun ZonePageContent(
     var statusFilter by rememberSaveable(account) { mutableStateOf("all") }
     var localTab by rememberSaveable(account, selected?.ref) { mutableStateOf(if (initialDns) "dns" else "details") }
     val tab = slots?.selectedTab?.name?.lowercase() ?: localTab
+    val prepared = state.preparedChange
+    val isDirectoryList = account != null && prepared == null && !(editorMode != null && !blocked) && selected == null
     Column(modifier.fillMaxSize()) {
         if (state.demo) Text("示例 · 未调用云 API", Modifier.padding(horizontal = 20.dp, vertical = 6.dp).testTag("zone-demo-notice"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
-        if (state.loading && state.observedAtMs == null) LinearProgressIndicator(Modifier.fillMaxWidth())
-        state.error?.let { Text(it, Modifier.padding(horizontal = 20.dp, vertical = 8.dp).testTag("zone-page-error"), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
+        if (!isDirectoryList && state.loading && state.observedAtMs == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (!isDirectoryList) state.error?.let { Text(it, Modifier.padding(horizontal = 20.dp, vertical = 8.dp).testTag("zone-page-error"), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
         Box(Modifier.weight(1f)) {
-            val prepared = state.preparedChange
             when {
                 account == null -> Box(Modifier.padding(20.dp)) { Text("请选择账号后加载 Cloudflare Zone。", style = MaterialTheme.typography.bodyMedium) }
                 prepared != null -> {
@@ -114,12 +116,17 @@ private fun ZonePageContent(
                 selected == null -> {
                     val matchingZones = state.zones.filter { it.ref.account == account &&
                         (statusFilter == "all" || it.status == statusFilter) && it.name.contains(query.trim(), true) }
+                    val coldLoading = state.loading && state.observedAtMs == null && state.zones.isEmpty()
                     Column(
                         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 8.dp)
                     ) {
-                        registrarContent?.invoke()
-                        DirectoryHeading("已托管", Modifier.padding(horizontal = 20.dp, vertical = 6.dp))
-                        if (query.isNotBlank()) {
+                        DirectoryHeading("DNS 托管", Modifier.padding(horizontal = 20.dp, vertical = 6.dp))
+                        state.error?.let { err ->
+                            Box(Modifier.padding(horizontal = 20.dp, vertical = 4.dp).testTag("zone-page-error")) {
+                                Notice(err, onRetry = { onIntent(ZoneIntent.Load(account)) })
+                            }
+                        }
+                        if (query.isNotBlank() && !coldLoading) {
                             Text(
                                 "已加载域名中匹配 ${matchingZones.size} 个",
                                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
@@ -149,55 +156,44 @@ private fun ZonePageContent(
                                 )
                             }
                         }
-                        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text("${matchingZones.size} 个", style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            CompactTabs(
-                                listOf("all" to "全部", "active" to "已激活", "pending" to "待激活"),
-                                statusFilter,
-                                { statusFilter = it },
-                                tagPrefix = "zone-filter",
-                                wrapLabels = true,
-                            )
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            if (state.next != null) {
-                                TextButton(
-                                    onClick = { onIntent(ZoneIntent.LoadMore) },
-                                    enabled = !state.loading,
-                                    modifier = Modifier.testTag("zone-load-more"),
-                                ) {
-                                    Text("加载更多")
+                        if (!coldLoading) {
+                            Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text("${matchingZones.size} 个", style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                CompactTabs(
+                                    listOf("all" to "全部", "active" to "已激活", "pending" to "待激活"),
+                                    statusFilter,
+                                    { statusFilter = it },
+                                    tagPrefix = "zone-filter",
+                                    wrapLabels = true,
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (state.next != null) {
+                                    TextButton(
+                                        onClick = { onIntent(ZoneIntent.LoadMore) },
+                                        enabled = !state.loading,
+                                        modifier = Modifier.testTag("zone-load-more"),
+                                    ) {
+                                        Text("加载更多")
+                                    }
+                                    Spacer(Modifier.width(16.dp))
                                 }
-                                Spacer(Modifier.width(16.dp))
-                            }
-                            TextButton(
-                                onClick = { onIntent(ZoneIntent.Load(account)) },
-                                enabled = !state.loading,
-                                modifier = Modifier.testTag("zone-refresh"),
-                            ) {
-                                Text("刷新 Zone")
-                            }
-                        }
-                        if (registrarContent == null && onRegisterDomain != null) Row(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            // A Zone list is not a registrar catalogue; this opens the separate
-                            // registrar search & purchase page instead of mixing purchase into this list.
-                            TextButton(
-                                onClick = onRegisterDomain,
-                                modifier = Modifier.testTag("zone-open-registrar"),
-                            ) {
-                                Text("搜索并注册域名")
+                                TextButton(
+                                    onClick = { onIntent(ZoneIntent.Load(account)) },
+                                    enabled = !state.loading,
+                                    modifier = Modifier.testTag("zone-refresh"),
+                                ) {
+                                    Text("刷新 Zone")
+                                }
                             }
                         }
+                        registrarContent?.invoke()
                     }
                 }
                 else -> Column(Modifier.fillMaxSize().padding(top = 8.dp)) {

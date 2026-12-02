@@ -148,7 +148,11 @@ class AppController(
     }
 
     fun navigate(page: Page) {
-        objectReturnPage = null
+        objectReturnPage = when {
+            page == Page.JOBS && state.value.page == Page.JOBS -> objectReturnPage
+            page == Page.JOBS -> state.value.page
+            else -> null
+        }
         workerReleases?.clear()
         bumpUiEpoch()
         dnsRevision++

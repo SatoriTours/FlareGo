@@ -1,9 +1,12 @@
 package com.flarego.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -17,19 +20,27 @@ import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.flarego.core.model.*
 import com.flarego.core.application.inventory.*
 import com.flarego.core.application.connection.ReadFeature
 import com.flarego.core.application.connection.ReadTarget
 import com.flarego.core.ports.WorkersDirectoryMode
+import com.flarego.core.updates.UpdateController
 import kotlinx.coroutines.launch
 
 private val ListPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 24.dp)
@@ -227,14 +238,19 @@ fun DomainsScreen(
     open: (Domain) -> Unit,
     onRegisterDomain: (() -> Unit)? = null,
     registrarContent: (@Composable () -> Unit)? = null,
+    feedbackContent: (@Composable () -> Unit)? = null,
 ) {
+    val zonesProduct = state.products[ProductKey.ZONES]
+    val domainsLoading = if (state.productLoading) zonesProduct?.loading == true else state.loading
+    val domainsError = if (state.productLoading) zonesProduct?.error else null
     val domains = state.inventory.domains.filter { it.name.contains(query, true) }
+    val coldLoading = domainsLoading && state.inventory.domains.isEmpty() && (!state.productLoading || zonesProduct?.observedAtMs == null)
     LazyColumn(contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp)) {
-        if (registrarContent != null) {
-            item(key = "registrar-section") { registrarContent() }
+        item { DirectoryHeading("DNS 托管", Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) }
+        if (feedbackContent != null) {
+            item(key = "domains-feedback") { Box(Modifier.padding(horizontal = 20.dp)) { feedbackContent() } }
         }
-        item { DirectoryHeading("已托管", Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) }
-        if (domains.isEmpty())
+        if (domains.isEmpty() && !coldLoading && !domainsLoading && domainsError == null)
             item {
                 Box(Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
                     EmptyState(if (query.isBlank()) "暂无域名" else "没有匹配域名",
@@ -250,14 +266,11 @@ fun DomainsScreen(
         items(state.inventory.notices.filter { it.startsWith("域名") }) {
             Box(Modifier.padding(horizontal = 20.dp, vertical = 4.dp)) { Notice(it) }
         }
-        if (registrarContent == null && onRegisterDomain != null)
-            item {
-                Box(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp), contentAlignment = Alignment.Center) {
-                    TextButton(onClick = onRegisterDomain, modifier = Modifier.testTag("zone-open-registrar")) {
-                        Text("搜索并注册域名")
-                    }
-                }
+        if (registrarContent != null) {
+            item(key = "registrar-section") {
+                Box(Modifier.padding(top = 8.dp)) { registrarContent() }
             }
+        }
     }
 }
 
@@ -575,6 +588,245 @@ private fun BillingHistoryRow(date: String, amount: String, details: List<String
     }
 }
 
+internal enum class AccountPillTone { LIVE, WARNING, ERROR }
+
+@Composable
+internal fun accountsBackground(): Color =
+    if (MaterialTheme.colorScheme.surface.luminance() > .5f) Color(0xFFF7F8F5)
+    else MaterialTheme.colorScheme.background
+
+@Composable
+internal fun accountsGroupBorder(): Color =
+    if (MaterialTheme.colorScheme.surface.luminance() > .5f) Color(0xFFDEE4DC)
+    else MaterialTheme.colorScheme.outlineVariant
+
+@Composable
+internal fun accountsRowDividerColor(): Color =
+    if (MaterialTheme.colorScheme.surface.luminance() > .5f) Color(0xFFEDF0EB)
+    else MaterialTheme.colorScheme.outlineVariant
+
+@Composable
+internal fun accountsSectionTitleColor(): Color =
+    if (MaterialTheme.colorScheme.surface.luminance() > .5f) Color(0xFF59695F)
+    else MaterialTheme.colorScheme.onSurfaceVariant
+
+@Composable
+internal fun accountsActionColor(): Color =
+    if (MaterialTheme.colorScheme.surface.luminance() > .5f) Color(0xFF106545)
+    else MaterialTheme.colorScheme.primary
+
+@Composable
+private fun accountsCloudBadgeBg(): Color =
+    if (MaterialTheme.colorScheme.surface.luminance() > .5f) Color(0xFFFFF1DF)
+    else MaterialTheme.colorScheme.tertiaryContainer
+
+@Composable
+private fun accountsCloudBadgeFg(): Color =
+    if (MaterialTheme.colorScheme.surface.luminance() > .5f) Color(0xFFA55617)
+    else MaterialTheme.colorScheme.tertiary
+
+@Composable
+private fun accountsLivePillBg(): Color =
+    if (MaterialTheme.colorScheme.surface.luminance() > .5f) Color(0xFFE8F3EA)
+    else MaterialTheme.colorScheme.primaryContainer
+
+@Composable
+private fun accountsLivePillFg(): Color =
+    if (MaterialTheme.colorScheme.surface.luminance() > .5f) Color(0xFF136846)
+    else MaterialTheme.colorScheme.onPrimaryContainer
+
+@Composable
+private fun accountsIconTint(): Color =
+    if (MaterialTheme.colorScheme.surface.luminance() > .5f) Color(0xFF5A6B5C)
+    else MaterialTheme.colorScheme.onSurfaceVariant
+
+@Composable
+private fun accountsChevronTint(): Color =
+    if (MaterialTheme.colorScheme.surface.luminance() > .5f) Color(0xFF78877B)
+    else MaterialTheme.colorScheme.onSurfaceVariant
+
+@Composable
+internal fun AccountsGroup(
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(15.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, accountsGroupBorder()),
+    ) {
+        Column(content = content)
+    }
+}
+
+@Composable
+internal fun AccountsRowDivider() {
+    HorizontalDivider(thickness = 1.dp, color = accountsRowDividerColor())
+}
+
+@Composable
+internal fun AccountsDeviceIcon(icon: ImageVector) {
+    Box(Modifier.size(25.dp), contentAlignment = Alignment.Center) {
+        Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp), tint = accountsIconTint())
+    }
+}
+
+@Composable
+private fun AccountsCloudIcon() {
+    Surface(
+        shape = RoundedCornerShape(11.dp),
+        color = accountsCloudBadgeBg(),
+    ) {
+        Box(Modifier.size(37.dp), contentAlignment = Alignment.Center) {
+            Icon(
+                Icons.Outlined.CloudQueue,
+                contentDescription = null,
+                modifier = Modifier.size(22.dp),
+                tint = accountsCloudBadgeFg(),
+            )
+        }
+    }
+}
+
+@Composable
+internal fun AccountsTailText(text: String) {
+    Text(
+        text,
+        style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
+@Composable
+internal fun AccountsStatusPill(text: String, tone: AccountPillTone) {
+    val bg = when (tone) {
+        AccountPillTone.LIVE -> accountsLivePillBg()
+        AccountPillTone.WARNING -> MaterialTheme.colorScheme.tertiaryContainer
+        AccountPillTone.ERROR -> MaterialTheme.colorScheme.errorContainer
+    }
+    val fg = when (tone) {
+        AccountPillTone.LIVE -> accountsLivePillFg()
+        AccountPillTone.WARNING -> MaterialTheme.colorScheme.onTertiaryContainer
+        AccountPillTone.ERROR -> MaterialTheme.colorScheme.onErrorContainer
+    }
+    Text(
+        text,
+        modifier = Modifier.background(bg, RoundedCornerShape(12.dp))
+            .padding(horizontal = 8.dp, vertical = 2.dp),
+        color = fg,
+        style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
+    )
+}
+
+@Composable
+internal fun AccountsSectionHeader(
+    title: String,
+    actionLabel: String? = null,
+    actionContentDescription: String? = null,
+    actionTag: String? = null,
+    onAction: (() -> Unit)? = null,
+) {
+    FlowRow(
+        modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalArrangement = Arrangement.Center,
+        itemVerticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            title,
+            modifier = Modifier.padding(vertical = 8.dp).semantics { heading() },
+            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+            color = accountsSectionTitleColor(),
+        )
+        if (actionLabel != null && onAction != null) {
+            TextButton(
+                onClick = onAction,
+                contentPadding = PaddingValues(start = 12.dp, end = 2.dp, top = 8.dp, bottom = 8.dp),
+                colors = ButtonDefaults.textButtonColors(contentColor = accountsActionColor()),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .then(if (actionTag != null) Modifier.testTag(actionTag) else Modifier)
+                    .then(
+                        if (actionContentDescription != null) {
+                            Modifier.semantics { contentDescription = actionContentDescription }
+                        } else Modifier
+                    ),
+            ) {
+                Text(
+                    actionLabel,
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun AccountsActionRow(
+    title: String,
+    leading: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+    subtitle: String? = null,
+    subtitleIsError: Boolean = false,
+    titleLarge: Boolean = false,
+    trailing: (@Composable () -> Unit)? = null,
+    showChevron: Boolean = true,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    val stacked = LocalDensity.current.fontScale >= 1.5f
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 52.dp)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 13.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        leading()
+        Column(
+            Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                title,
+                style = (if (titleLarge) MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp)
+                else MaterialTheme.typography.bodyLarge).copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = if (stacked) Int.MAX_VALUE else 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (subtitleIsError) MaterialTheme.colorScheme.error
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = if (stacked) Int.MAX_VALUE else 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (stacked && trailing != null) {
+                Box(Modifier.padding(top = 4.dp)) { trailing() }
+            }
+        }
+        if (!stacked && trailing != null) {
+            trailing()
+        }
+        if (showChevron) {
+            Icon(
+                Icons.Outlined.ChevronRight,
+                contentDescription = null,
+                modifier = Modifier.size(20.dp),
+                tint = accountsChevronTint(),
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AccountsScreen(
     state: AppState,
@@ -584,83 +836,232 @@ fun AccountsScreen(
     /** Legacy OAuth records keep their row but must be reconfigured with an API Token. */
     needsToken: (Connection) -> Boolean = { false },
     upgrade: ((Set<ReadTarget>) -> Unit)? = null,
+    updater: UpdateController? = null,
+    openJobs: (() -> Unit)? = null,
+    onFeedback: ((String) -> Unit)? = null,
 ) {
-    LazyColumn(contentPadding = ListPadding, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (state.connections.isEmpty()) item { ServiceSetupCard(connect) }
-        items(state.connections, key = { it.id }) { connection ->
-            var detailsOpen by androidx.compose.runtime.saveable.rememberSaveable(connection.id, connection.accountId) { mutableStateOf(false) }
-            val legacy = !connection.demo && needsToken(connection)
-            SectionCard {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        connection.name,
-                        style = MaterialTheme.typography.titleMedium,
-                        modifier = Modifier.weight(1f),
+    var detailConnectionId by rememberSaveable { mutableStateOf<String?>(null) }
+    val detailConnection = state.connections.firstOrNull { it.id == detailConnectionId }
+    val linked = state.connections.isNotEmpty()
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().testTag("accounts-list"),
+        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 24.dp),
+    ) {
+        item(key = "cloud-accounts-header") {
+            AccountsSectionHeader(
+                title = "云账号",
+                actionLabel = if (linked) "＋ 连接账号" else null,
+                actionContentDescription = if (linked) "连接账号" else null,
+                actionTag = if (linked) "accounts-connect" else null,
+                onAction = if (linked) connect else null,
+            )
+        }
+        item(key = "cloud-accounts-group") {
+            AccountsGroup {
+                if (!linked) {
+                    AccountsActionRow(
+                        title = "连接 Cloudflare",
+                        leading = { AccountsCloudIcon() },
+                        trailing = { AccountsTailText("未连接") },
+                        showChevron = true,
+                        modifier = Modifier.testTag("setup-connect"),
+                        onClick = connect,
                     )
-                    Pill(
-                        when {
-                            connection.demo -> "演示"
-                            legacy -> "需要 Token"
-                            else -> "已连接"
-                        },
-                        legacy,
-                    )
-                }
-                Text(
-                    "Cloudflare${if (connection.demo) "" else " · ${connection.accountId.take(8)}…"}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                if (legacy) Text(
-                    "旧版 OAuth 授权已停用，App 不会再刷新或请求它；请重新连接并粘贴 API Token。账号名称与本地记录保留。",
-                    Modifier.testTag("account-needs-token-${connection.id}"),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                )
-                TextButton(onClick = { detailsOpen = !detailsOpen },
-                    modifier = Modifier.testTag("connection-details-toggle")) {
-                    Text(if (detailsOpen) "收起连接详情" else "连接详情")
-                }
-                if (detailsOpen) {
-                    Muted(if (connection.demo) "演示账号没有云端凭据" else if (legacy)
-                        "旧授权停用，当前连接需要配置 API Token" else "凭据已在本机加密保存")
-                    Muted("FlareGo 只按实际读取结果判断权限；未读取不代表已授权。")
-                    val scoped = AccountScope(connection.id, connection.accountId)
-                    val denied = if (state.selected == connection) {
-                        state.products.filterValues {
-                            it.scope == scoped && it.error?.code == CloudFailureCode.PERMISSION_REQUIRED
-                        }.keys
-                    } else emptySet()
-                    if (denied.isNotEmpty()) {
-                        Muted("当前缺少读取权限：${denied.joinToString("、") { it.overviewLabel() }}")
-                        if (upgrade != null) TextButton(onClick = {
-                            upgrade(denied.map { productReadTarget(it, state.workersMode) }.toSet())
-                        }) { Text("核对并补充读取权限") }
+                } else {
+                    state.connections.forEachIndexed { index, connection ->
+                        val legacy = !connection.demo && needsToken(connection)
+                        val scoped = AccountScope(connection.id, connection.accountId)
+                        val denied = if (state.selected == connection) {
+                            state.products.filterValues {
+                                it.scope == scoped && it.error?.code == CloudFailureCode.PERMISSION_REQUIRED
+                            }.keys
+                        } else emptySet()
+                        val subtitle = when {
+                            denied.isNotEmpty() -> "Cloudflare · 缺少部分读取权限"
+                            state.connections.size > 1 && state.selected?.id == connection.id -> "Cloudflare · 当前账号"
+                            else -> "Cloudflare"
+                        }
+                        val (pillLabel, pillTone) = when {
+                            connection.demo -> "演示" to AccountPillTone.WARNING
+                            legacy -> "需要 Token" to AccountPillTone.ERROR
+                            else -> "已连接" to AccountPillTone.LIVE
+                        }
+                        Column(Modifier.fillMaxWidth()) {
+                            AccountsActionRow(
+                                title = connection.name,
+                                subtitle = subtitle,
+                                subtitleIsError = denied.isNotEmpty(),
+                                titleLarge = true,
+                                leading = { AccountsCloudIcon() },
+                                trailing = { AccountsStatusPill(pillLabel, pillTone) },
+                                showChevron = true,
+                                modifier = Modifier.testTag("account-row-${connection.id}"),
+                                onClick = { detailConnectionId = connection.id },
+                            )
+                            if (legacy) {
+                                Text(
+                                    "旧版 OAuth 授权已停用，App 不会再刷新或请求它；请重新连接并粘贴 API Token。账号名称与本地记录保留。",
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 60.dp, end = 14.dp, bottom = 10.dp)
+                                        .testTag("account-needs-token-${connection.id}"),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            }
+                        }
+                        if (index < state.connections.lastIndex) AccountsRowDivider()
                     }
-                    if (!connection.demo && !legacy) Muted("替换时核验可保留的读取范围；写权限不会自动迁移。")
                 }
-                if (!connection.demo) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        TextButton(onClick = { remove(connection) }) {
-                            Text("断开连接", color = MaterialTheme.colorScheme.error)
+            }
+        }
+        if (updater != null || openJobs != null) {
+            item(key = "device-spacer") { Spacer(Modifier.height(16.dp)) }
+            item(key = "device-header") { AccountsSectionHeader("此设备") }
+            item(key = "device-group") {
+                AccountsGroup {
+                    if (updater != null) {
+                        UpdateDeviceRows(updater, onFeedback)
+                    }
+                    if (updater != null && openJobs != null) {
+                        AccountsRowDivider()
+                    }
+                    if (openJobs != null) {
+                        AccountsActionRow(
+                            title = "操作记录",
+                            leading = { AccountsDeviceIcon(Icons.Outlined.Schedule) },
+                            showChevron = true,
+                            modifier = Modifier.testTag("accounts-open-jobs"),
+                            onClick = openJobs,
+                        )
+                    }
+                }
+            }
+        }
+        if (updater == null) {
+            item(key = "legacy-updates-slot") {
+                Box(Modifier.padding(top = 12.dp)) { updates() }
+            }
+        }
+    }
+
+    if (detailConnection != null) {
+        val legacy = !detailConnection.demo && needsToken(detailConnection)
+        val scoped = AccountScope(detailConnection.id, detailConnection.accountId)
+        val denied = if (state.selected == detailConnection) {
+            state.products.filterValues {
+                it.scope == scoped && it.error?.code == CloudFailureCode.PERMISSION_REQUIRED
+            }.keys
+        } else emptySet()
+        ModalBottomSheet(
+            onDismissRequest = { detailConnectionId = null },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = MaterialTheme.colorScheme.surface,
+        ) {
+            Column(
+                Modifier.fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .navigationBarsPadding()
+                    .padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 20.dp)
+                    .testTag("account-detail-sheet"),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        detailConnection.name,
+                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                    )
+                    Muted(
+                        when {
+                            detailConnection.demo -> "Cloudflare · 演示账号"
+                            legacy -> "Cloudflare · 需要 Token"
+                            else -> "Cloudflare · 已连接"
+                        },
+                    )
+                }
+                if (!detailConnection.demo) {
+                    AccountsGroup {
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("账号 ID", style = MaterialTheme.typography.bodyMedium)
+                            Muted("${detailConnection.accountId.take(8)}…")
                         }
                     }
                 }
+                Text(
+                    when {
+                        detailConnection.demo -> "演示账号没有云端凭据，仅使用本机示例数据。"
+                        legacy -> "旧版 OAuth 授权已停用，App 不会再刷新或请求它；请重新连接并粘贴 API Token。账号名称与本地记录保留。"
+                        else -> "凭据仅保存在本机，由 Android Keystore 加密。权限以实际读取结果为准；替换时核验可保留的读取范围，写权限不会自动迁移。"
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (legacy) MaterialTheme.colorScheme.error
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (denied.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            "当前缺少读取权限：${denied.joinToString("、") { it.overviewLabel() }}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                        if (upgrade != null) {
+                            OutlinedButton(
+                                onClick = {
+                                    detailConnectionId = null
+                                    upgrade(denied.map { productReadTarget(it, state.workersMode) }.toSet())
+                                },
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                    .testTag("account-permission-upgrade"),
+                            ) {
+                                Text("核对并补充读取权限")
+                            }
+                        }
+                    }
+                }
+                if (legacy) {
+                    OutlinedButton(
+                        onClick = {
+                            detailConnectionId = null
+                            connect()
+                        },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                            .testTag("account-legacy-reconnect"),
+                    ) {
+                        Text("重新连接并配置 Token")
+                    }
+                }
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (!detailConnection.demo) {
+                        TextButton(
+                            onClick = {
+                                detailConnectionId = null
+                                remove(detailConnection)
+                            },
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("account-disconnect"),
+                        ) {
+                            Text("断开连接", color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                    FilledTonalButton(
+                        onClick = { detailConnectionId = null },
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("account-detail-done"),
+                    ) {
+                        Text("完成")
+                    }
+                }
             }
         }
-        if (state.connections.isNotEmpty()) item {
-            Button(onClick = connect, modifier = Modifier.fillMaxWidth()) {
-                Icon(Icons.Default.Add, null)
-                Spacer(Modifier.width(8.dp))
-                Text("连接 Cloudflare 账号")
-            }
-        }
-        item { Notice("账号仅保存于本机，授权凭据使用 Android Keystore 加密保存。") }
-        item { updates() }
     }
 }
 

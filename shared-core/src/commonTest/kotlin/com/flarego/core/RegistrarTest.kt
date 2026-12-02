@@ -279,4 +279,111 @@ class RegistrarTest {
         runCurrent()
         assertEquals("请先选择账号后再搜索域名", controller.state.value.error)
     }
+
+    @Test fun loadOwnedPropagatesTypedPermissionFailureAndClearsOnRetrySuccess() = runTest {
+        var listCalls = 0
+        val session = object : com.flarego.core.ports.RegistrarSession {
+            override suspend fun search(account: AccountScope, keyword: String, limit: Int) = emptyList<com.flarego.core.model.RegistrarCandidate>()
+            override suspend fun check(account: AccountScope, name: String) = error("unused")
+            override suspend fun requirePurchasePermission(account: AccountScope, name: String) = error("unused")
+            override suspend fun register(account: AccountScope, name: String, beforeSend: com.flarego.core.ports.RegistrarDispatch) = error("unused")
+            override suspend fun status(account: AccountScope, name: String) = error("unused")
+            override suspend fun list(account: AccountScope): List<com.flarego.core.model.RegistrarDomain> {
+                listCalls++
+                if (listCalls == 1) {
+                    throw CloudFailure(CloudFailureCode.PERMISSION_REQUIRED, "无访问权限；请检查 Token 的服务权限和账号范围")
+                }
+                return listOf(com.flarego.core.model.RegistrarDomain("example.com", "2027-06-15T00:00:00Z", false, "active"))
+            }
+            override suspend fun get(account: AccountScope, name: String) = error("unused")
+            override suspend fun zone(account: AccountScope, name: String) = null
+        }
+        val controller = RegistrarController(
+            backgroundScope,
+            { _, _, _ -> emptyList() },
+            enabled = { true },
+            session = { session },
+        )
+        controller.bind(account)
+        controller.onIntent(RegistrarIntent.LoadOwned)
+        runCurrent()
+        assertEquals(CloudFailureCode.PERMISSION_REQUIRED, controller.state.value.ownedErrorCode)
+        assertNotNull(controller.state.value.ownedError)
+        assertTrue(controller.state.value.owned.isEmpty())
+
+        controller.onIntent(RegistrarIntent.LoadOwned)
+        runCurrent()
+        assertEquals(2, listCalls)
+        assertNull(controller.state.value.ownedErrorCode)
+        assertNull(controller.state.value.ownedError)
+        assertEquals(listOf("example.com"), controller.state.value.owned.map { it.name })
+    }
+
+    @Test fun loadOwnedNonPermissionErrorsAndRefreshExpiryNeverSetDirectoryPermissionDenied() = runTest {
+        var mode = "network"
+        val gate = CompletableDeferred<Unit>()
+        val session = object : com.flarego.core.ports.RegistrarSession {
+            override suspend fun search(account: AccountScope, keyword: String, limit: Int) = emptyList<com.flarego.core.model.RegistrarCandidate>()
+            override suspend fun check(account: AccountScope, name: String) = error("unused")
+            override suspend fun requirePurchasePermission(account: AccountScope, name: String) = error("unused")
+            override suspend fun register(account: AccountScope, name: String, beforeSend: com.flarego.core.ports.RegistrarDispatch) = error("unused")
+            override suspend fun status(account: AccountScope, name: String) = error("unused")
+            override suspend fun list(account: AccountScope): List<com.flarego.core.model.RegistrarDomain> = when (mode) {
+                "network" -> throw CloudFailure(CloudFailureCode.UNAVAILABLE, "无访问权限")
+                "untyped" -> throw IllegalStateException("无访问权限")
+                "ok" -> listOf(com.flarego.core.model.RegistrarDomain("example.com", "2027-06-15T00:00:00Z", false, "active"))
+                "gated-denied" -> {
+                    gate.await()
+                    throw CloudFailure(CloudFailureCode.PERMISSION_REQUIRED, "无访问权限")
+                }
+                else -> emptyList()
+            }
+            override suspend fun get(account: AccountScope, name: String): com.flarego.core.model.RegistrarDomain =
+                throw CloudFailure(CloudFailureCode.PERMISSION_REQUIRED, "单域名刷新缺权限")
+            override suspend fun zone(account: AccountScope, name: String) = null
+        }
+        val controller = RegistrarController(
+            backgroundScope,
+            { _, _, _ -> emptyList() },
+            enabled = { true },
+            session = { session },
+        )
+        controller.bind(account)
+
+        controller.onIntent(RegistrarIntent.LoadOwned)
+        runCurrent()
+        assertEquals(CloudFailureCode.UNAVAILABLE, controller.state.value.ownedErrorCode)
+        assertNotNull(controller.state.value.ownedError)
+
+        mode = "untyped"
+        controller.onIntent(RegistrarIntent.LoadOwned)
+        runCurrent()
+        assertNull(controller.state.value.ownedErrorCode)
+        assertNotNull(controller.state.value.ownedError)
+
+        mode = "ok"
+        controller.onIntent(RegistrarIntent.LoadOwned)
+        runCurrent()
+        assertEquals(listOf("example.com"), controller.state.value.owned.map { it.name })
+
+        // RefreshExpiry failure keeps cached owned list and must not set directory permission code.
+        controller.onIntent(RegistrarIntent.RefreshExpiry("example.com"))
+        runCurrent()
+        assertNotNull(controller.state.value.ownedError)
+        assertNull(controller.state.value.ownedErrorCode)
+        assertEquals(listOf("example.com"), controller.state.value.owned.map { it.name })
+
+        // Switching accounts drops an in-flight PERMISSION_REQUIRED from the previous account.
+        mode = "gated-denied"
+        controller.onIntent(RegistrarIntent.LoadOwned)
+        runCurrent()
+        assertTrue(controller.state.value.loadingOwned)
+        controller.bind(other)
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(other, controller.state.value.scope)
+        assertNull(controller.state.value.ownedError)
+        assertNull(controller.state.value.ownedErrorCode)
+        assertTrue(controller.state.value.owned.isEmpty())
+    }
 }

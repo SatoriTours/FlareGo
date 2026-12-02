@@ -72,7 +72,7 @@ class RegistrarController(
                 val owner = account ?: return
                 if (demo(owner) && enabled(owner) && mutable.value.owned.any { it.name == intent.name }) {
                     try { session?.invoke(owner)?.simulateRenew(owner, intent.name) }
-                    catch (e: Exception) { mutable.update { it.copy(ownedError = safeMessage(e)) } }
+                    catch (e: Exception) { mutable.update { it.copy(ownedError = safeMessage(e), ownedErrorCode = null) } }
                 }
             }
             is RegistrarIntent.OpenDns -> dns(intent.name)
@@ -208,13 +208,21 @@ class RegistrarController(
         val version = ++directoryRead
         val stamp = context(owner) ?: return
         fun current() = account == owner && version == directoryRead && context(owner) == stamp
-        mutable.update { it.copy(loadingOwned = true, ownedError = null, renewalNotice = null, renewalNoticeDomain = null) }
+        mutable.update {
+            it.copy(
+                loadingOwned = true,
+                ownedError = null,
+                ownedErrorCode = null,
+                renewalNotice = null,
+                renewalNoticeDomain = null,
+            )
+        }
         scope.launch {
             try {
                 val api = session(owner)
                 if (before == null) {
                     val rows = api.list(owner)
-                    if (current()) mutable.update { it.copy(owned = rows) }
+                    if (current()) mutable.update { it.copy(owned = rows, ownedError = null, ownedErrorCode = null) }
                 } else {
                     val row = api.get(owner, before.name)
                     if (row.name != before.name) throw CloudException("读取的注册域名不匹配")
@@ -225,10 +233,15 @@ class RegistrarController(
                         else -> "已读取新的到期日，请核对官方记录"
                     }
                     if (current()) mutable.update { it.copy(owned = it.owned.map { old -> if (old.name == row.name) row else old },
-                        renewalNotice = message, renewalNoticeDomain = row.name) }
+                        ownedError = null, ownedErrorCode = null, renewalNotice = message, renewalNoticeDomain = row.name) }
                 }
             } catch (e: CancellationException) { throw e }
-              catch (e: Exception) { if (current()) mutable.update { it.copy(ownedError = safeMessage(e)) } }
+              catch (e: Exception) {
+                  if (current()) {
+                      val failureCode = if (before == null) (e as? CloudFailure)?.code else null
+                      mutable.update { it.copy(ownedError = safeMessage(e), ownedErrorCode = failureCode) }
+                  }
+              }
             finally { if (account == owner && version == directoryRead) mutable.update { it.copy(loadingOwned = false) } }
         }
     }

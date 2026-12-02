@@ -53,7 +53,9 @@ class AppSmokeTest {
         compose.onNodeWithText("旧账号").assertIsDisplayed()
         compose.onNodeWithText("需要 Token").assertIsDisplayed()
         compose.onNodeWithTag("account-needs-token-legacy-oauth").assertIsDisplayed()
-        // The record is kept: disconnecting stays an explicit user action.
+        // The record is kept: opening account details exposes the explicit disconnect action.
+        compose.onNodeWithTag("account-row-legacy-oauth").performClick()
+        compose.onNodeWithTag("account-disconnect").assertIsDisplayed()
         compose.onNodeWithText("断开连接").assertIsDisplayed()
     }
 
@@ -290,7 +292,7 @@ class AppSmokeTest {
     @Test
     fun authorizationDialogSurvivesActivityRecreationAndCancelClosesIt() {
         compose.onNodeWithTag("nav-accounts").performClick()
-        compose.onNodeWithContentDescription("连接账号").performClick()
+        compose.onNodeWithTag("setup-connect").performClick()
         enterExistingToken()
         compose.onNodeWithTag("token-field").performTextInput("fake-token-never-save")
         compose.activityRule.scenario.recreate()
@@ -300,7 +302,7 @@ class AppSmokeTest {
         compose.onNodeWithContentDescription("取消").performClick()
         compose.activityRule.scenario.recreate()
         compose.onNodeWithTag("token-title").assertDoesNotExist()
-        compose.onNodeWithContentDescription("连接账号").performClick()
+        compose.onNodeWithTag("setup-connect").performClick()
         // The same Token entry comes back, with no OAuth alternative anywhere in the flow.
         enterExistingToken()
         compose.onNodeWithTag("token-field").assertIsDisplayed()
@@ -324,7 +326,7 @@ class AppSmokeTest {
             compose.onNodeWithText("如何创建 API Token").performClick()
             compose.onNodeWithTag("setup-connect").performScrollTo().assertIsDisplayed()
             compose.onNodeWithTag("nav-accounts").performClick()
-            compose.onNodeWithContentDescription("连接账号").performClick()
+            compose.onNodeWithTag("setup-connect").performClick()
             compose.runOnIdle {
                 assertEquals(
                     listOf("https://developers.cloudflare.com/fundamentals/api/get-started/create-token/"),
@@ -361,8 +363,10 @@ class AppSmokeTest {
     fun domainSearchIsReadOnlyAndShowsDemoCandidates() {
         installDemoFixture()
         compose.onNodeWithTag("nav-domains").performClick()
-        // The demo connection keeps the toolbar "+" entry that opens the registrar page.
-        compose.onNodeWithContentDescription("购买域名").performClick()
+        // Without Zone management wired, the top-bar "+" menu offers only domain purchase (no fake Zone host entry).
+        compose.onNodeWithTag("domain-add-menu").performClick()
+        compose.onNodeWithTag("domain-add-host").assertDoesNotExist()
+        compose.onNodeWithTag("domain-add-buy").performClick()
         compose.onNodeWithTag("registrar-search-field").assertIsDisplayed()
         compose.onNodeWithTag("registrar-search-field").performTextInput("my-cloud")
         compose.onNodeWithTag("registrar-search-submit").performClick()

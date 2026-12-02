@@ -1,5 +1,6 @@
 package com.flarego.ui.registrar
 
+import com.flarego.core.model.CloudFailureCode
 import com.flarego.core.model.RegistrarCandidate
 import com.flarego.core.model.RegistrarDomain
 import com.flarego.core.model.RegistrarIntent
@@ -9,6 +10,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class RegistrarPresentationTest {
     @Test
@@ -104,5 +106,42 @@ class RegistrarPresentationTest {
         // SUCCEEDED local order promotes DNS.
         val succeeded = RegistrarSearch(orders = mapOf("alpha.org" to RegistrarStage.SUCCEEDED))
         assertEquals(RegistrarRowAction.OPEN_DNS, resolveRegistrarEntry("alpha.org", succeeded).action)
+    }
+
+    @Test
+    fun ownedListPermissionDeniedRequiresTypedFailureCodeNotLocalizedMessage() {
+        assertFalse(isOwnedListPermissionDenied(null))
+        assertFalse(
+            isOwnedListPermissionDenied(
+                RegistrarSearch(
+                    ownedError = "无访问权限；请检查 Token 的服务权限和账号范围",
+                    ownedErrorCode = null,
+                ),
+            ),
+        )
+        assertFalse(
+            isOwnedListPermissionDenied(
+                RegistrarSearch(
+                    ownedError = "无访问权限；请检查 Token 的服务权限和账号范围",
+                    ownedErrorCode = CloudFailureCode.UNAVAILABLE,
+                ),
+            ),
+        )
+        assertFalse(
+            isOwnedListPermissionDenied(
+                RegistrarSearch(
+                    ownedError = "Token 已失效",
+                    ownedErrorCode = CloudFailureCode.CREDENTIAL_EXPIRED,
+                ),
+            ),
+        )
+        assertTrue(
+            isOwnedListPermissionDenied(
+                RegistrarSearch(
+                    ownedError = "无访问权限；请检查 Token 的服务权限和账号范围",
+                    ownedErrorCode = CloudFailureCode.PERMISSION_REQUIRED,
+                ),
+            ),
+        )
     }
 }

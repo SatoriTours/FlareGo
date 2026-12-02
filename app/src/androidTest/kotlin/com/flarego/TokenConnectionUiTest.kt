@@ -341,7 +341,7 @@ class TokenConnectionUiTest {
             FlareGoTheme { FlareGoApp(controller, {}, {}, tokenConnection = fake) }
         }
         compose.onNodeWithTag("nav-accounts").performClick()
-        compose.onNodeWithText("连接 Cloudflare 账号").performClick()
+        compose.onNodeWithTag("accounts-connect").performClick()
         compose.onNodeWithTag("token-screen").assertIsDisplayed()
         compose.onNodeWithTag("token-field").assertDoesNotExist()
         compose.onNodeWithTag("token-existing").performScrollTo().performClick()

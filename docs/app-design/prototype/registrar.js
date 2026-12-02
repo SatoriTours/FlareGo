@@ -8,10 +8,21 @@ let keyword = '', submitted = '', renewed = false;
 const demoNote = '<p class="hint">设计预览 · 示例账号，不会扣款或修改云端。</p>';
 function domainDirectory(){
   const owned=candidates.filter(c=>orders[c.zone]==='done');
+  const denied = new URLSearchParams(location.search).get('registrar') === 'denied';
   return sec('域名注册')+panel(jump('搜索与购买','查域名及价格','buy')+
-    jump('example.com','到期日 '+expiry()+' · 续费','renew'))+
+    (denied ? ownedPermissionRow() : jump('example.com','到期日 '+expiry()+' · 续费','renew')))+
     sec('已托管 · DNS')+panel(jump('example.com','解析记录','zone')+
     owned.map(c=>jump(c.name,'解析记录',c.zone)).join(''))+demoNote;
+}
+// Only the registered-domain list is denied; the hosted-zone section is independent.
+function ownedPermissionRow(){
+  return `<button class="reg-owned-row" onclick="ownedPermissionDetails()"><b>已注册域名</b><span class="reg-lock"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="5" y="10" width="14" height="11" rx="3"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2"/></svg>需授权</span><span aria-hidden="true">›</span></button>`;
+}
+function ownedPermissionDetails(){
+  openSheet('<h3>已注册域名</h3><p>当前 Token 无法读取这个账号的注册域名列表。</p><p class="note">请检查 Token 的读取权限和账号范围，调整后再重新读取。</p><p role="status" id="owned-retry"></p><div class="actions"><button class="quiet" onclick="closeSheet()">关闭</button>'+button('重新读取','retryOwnedPreview()')+'</div>');
+}
+function retryOwnedPreview(){
+  q('#owned-retry').textContent='仍无读取权限（演示）';
 }
 function buyDomain(){
   return '<form role="search" class="reg-search" onsubmit="findDomain();return false"><input type="search" id="reg-key" aria-label="域名或关键词" placeholder="输入域名或关键词" enterkeyhint="search" autocapitalize="none" autocomplete="off" spellcheck="false" maxlength="100" required oninput="editKeyword(this.value)"><button aria-label="搜索域名"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg></button></form><div id="reg-results" aria-live="polite">'+domainResults()+'</div>'+demoNote;

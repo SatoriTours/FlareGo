@@ -1,0 +1,25 @@
+.phone:has(.acPage){background:#f7f8f5}
+.phone:has(.acPage) :is(.status,header){background:#f7f8f5}
+.phone:has(.acPage) header{padding:5px 20px 8px}
+.phone:has(.acPage) header h2{font-size:30px;letter-spacing:-.045em}
+.phone:has(.acPage) article{padding:4px 18px 24px}
+.acHead{display:flex;justify-content:space-between;align-items:center;min-height:44px}
+.acHead h3{margin:0;font-size:13px;font-weight:650;color:#59695f}
+.acHead button{color:#106545;min-height:44px;font-weight:650;font-size:14px;padding:0 2px 0 12px}
+.acGroup{border:1px solid #dee4dc;border-radius:15px;background:#fff;overflow:hidden}
+.acGroup+.acHead{margin-top:16px}
+.acRow{width:100%;min-height:50px;display:flex;align-items:center;gap:10px;text-align:left;padding:10px 13px}
+.acRow+.acRow{border-top:1px solid #edf0eb}
+.acRow:hover,.acRow:focus-visible{background:#f1f7f1}
+.acRow b{font-size:15px;font-weight:620;overflow-wrap:anywhere}
+.acName{min-width:0;flex:1}.acName b{font-size:17px}.acName small{display:block;color:#697369;font-size:12px}
+.acIcon{color:#5a6b5c;display:grid;place-items:center;flex:none;width:25px;height:25px}
+.acIcon svg{width:20px;height:20px;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;fill:none}
+.acIcon.cloud{background:#fff1df;color:#a55617;width:37px;height:37px;border-radius:11px}
+.acIcon.cloud svg{width:24px;height:24px}
+.acTail,.acLive{margin-left:auto;font-size:13px;color:#5e6e63}
+.acLive,.acAlert{color:#136846;background:#e8f3ea;border-radius:12px;padding:2px 8px;font-size:12px}
+.acArrow{margin-left:auto;color:#78877b;font-size:20px}.acTail+.acArrow,.acLive+.acArrow{margin-left:0}
+.sheet .acSwitch{display:flex;align-items:center;justify-content:space-between;min-height:48px;margin:8px 0;font-size:15px}
+.acSwitch input{width:20px;height:20px;accent-color:#116242}
+.acDanger{color:#a33832}

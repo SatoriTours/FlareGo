@@ -50,6 +50,7 @@ import com.flarego.ui.kv.backWithinWorkspace
 import com.flarego.ui.d1.backWithinWorkspace
 import com.flarego.ui.workers.WorkerReleaseScreen
 import com.flarego.ui.workers.toolbarTitle
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private sealed interface DialogState {
@@ -175,6 +176,7 @@ fun FlareGoApp(
     var showAllResources by remember(account) { mutableStateOf(true) }
     var billingSourceMenu by remember(account, state.page) { mutableStateOf(false) }
     var homeMenu by remember(account, state.page) { mutableStateOf(false) }
+    var domainAddMenu by remember(account, state.page) { mutableStateOf(false) }
     var syncDetails by remember(account, state.page) { mutableStateOf(false) }
     val feedback = remember { SnackbarHostState() }
     val jobDetails = remember(account, state.page) { mutableStateOf<String?>(null) }
@@ -283,12 +285,23 @@ fun FlareGoApp(
         sensitiveScreen(false)
         onDispose { sensitiveScreen(false) }
     }
+    var jobsReturnPage by rememberSaveable { mutableStateOf(Page.OVERVIEW) }
+    LaunchedEffect(state.page) {
+        if (state.page != Page.JOBS) {
+            jobsReturnPage = when (state.page) {
+                Page.DNS,
+                Page.BUY -> Page.DOMAINS
+                Page.RESOURCE -> Page.RESOURCES
+                else -> state.page
+            }
+        }
+    }
     val navPage =
         when (state.page) {
             Page.DNS,
             Page.BUY -> Page.DOMAINS
             Page.RESOURCE -> Page.RESOURCES
-            Page.JOBS -> Page.OVERVIEW
+            Page.JOBS -> jobsReturnPage
             else -> state.page
         }
     val zoneEditing = management != null && state.page in setOf(Page.DOMAINS, Page.DNS) &&
@@ -307,6 +320,26 @@ fun FlareGoApp(
     }
     val detail = state.page in setOf(Page.DNS, Page.BUY, Page.RESOURCE, Page.JOBS) || managementZone != null || zoneEditing || nestedResource || renewOpen
     val designRoot = !detail && state.selected != null && state.page in setOf(Page.DOMAINS, Page.RESOURCES, Page.BILLING)
+    val domainsRoot = !detail && state.selected != null && state.page == Page.DOMAINS
+    val domainsZonesLoading = when {
+        management != null -> zonePageState.loading
+        state.productLoading -> state.products[ProductKey.ZONES]?.loading == true
+        else -> state.loading
+    }
+    val domainsRegistrarLoading = registrarState?.loadingOwned == true
+    val domainsRefreshing = domainsRoot && (domainsZonesLoading || domainsRegistrarLoading)
+    var showDomainsRefreshSpinner by remember(account) { mutableStateOf(false) }
+    LaunchedEffect(domainsRefreshing, account) {
+        if (domainsRefreshing) {
+            delay(250L)
+            showDomainsRefreshSpinner = true
+        } else {
+            showDomainsRefreshSpinner = false
+        }
+    }
+    LaunchedEffect(domainsRoot) {
+        if (!domainsRoot) domainAddMenu = false
+    }
     val searchQuery = query.trim()
     val searchEnabled =
         activeModule == null && state.selected != null &&
@@ -507,6 +540,7 @@ fun FlareGoApp(
             Scaffold(
                 containerColor = when {
                     pagesActive -> com.flarego.ui.pages.pagesCanvasColor()
+                    state.page == Page.ACCOUNTS -> accountsBackground()
                     designRoot -> directoryBackground()
                     else -> MaterialTheme.colorScheme.background
                 },
@@ -514,7 +548,8 @@ fun FlareGoApp(
                 snackbarHost = { SnackbarHost(feedback) },
                 topBar = {
                     val jobsToolbar = state.page == Page.JOBS
-                    val stackIdentity = (designRoot || jobsToolbar || pagesProjectDetail) && LocalDensity.current.fontScale >= 1.5f
+                    val accountsRoot = state.page == Page.ACCOUNTS && !detail
+                    val stackIdentity = (designRoot || jobsToolbar || pagesProjectDetail || accountsRoot) && LocalDensity.current.fontScale >= 1.5f
                     val identity: @Composable () -> Unit = {
                         val canSwitch = state.connections.size > 1
                         val accentIdentity = canSwitch && state.page == Page.OVERVIEW
@@ -554,8 +589,13 @@ fun FlareGoApp(
                         }
                     }
                     Column(
-                        Modifier.background(if (state.page == Page.OVERVIEW || designRoot || pagesProjectDetail) homeHeaderColor() else MaterialTheme.colorScheme.background)
-                            .statusBarsPadding()
+                        Modifier.background(
+                            when {
+                                state.page == Page.OVERVIEW || designRoot || pagesProjectDetail -> homeHeaderColor()
+                                accountsRoot -> accountsBackground()
+                                else -> MaterialTheme.colorScheme.background
+                            }
+                        ).statusBarsPadding()
                     ) {
                         if (stackIdentity) {
                             Box(Modifier.fillMaxWidth().padding(start = 20.dp, end = 16.dp, top = 6.dp),
@@ -651,7 +691,37 @@ fun FlareGoApp(
                                 ) {
                                     Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", modifier = Modifier.size(20.dp))
                                 }
-                            Text(
+                            if (domainsRoot) {
+                                Row(
+                                    modifier = Modifier.weight(1f).padding(start = 20.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        state.page.title,
+                                        modifier = Modifier.weight(1f, fill = false).testTag("directory-page-title"),
+                                        style = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.Bold),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Box(
+                                        modifier = Modifier.size(16.dp).testTag("domains-refresh-slot"),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        if (showDomainsRefreshSpinner) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier
+                                                    .size(16.dp)
+                                                    .testTag("domains-refresh-indicator")
+                                                    .semantics { contentDescription = "正在刷新域名" },
+                                                strokeWidth = 1.8.dp,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.22f),
+                                            )
+                                        }
+                                    }
+                                }
+                            } else Text(
                                 when (state.page) {
                                     Page.DNS -> state.domain?.name ?: state.page.title
                                     Page.DOMAINS -> when {
@@ -674,7 +744,7 @@ fun FlareGoApp(
                                     }),
                                 style = when {
                                     detail -> MaterialTheme.typography.titleMedium
-                                    state.page == Page.OVERVIEW || designRoot -> MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.Bold)
+                                    state.page == Page.OVERVIEW || designRoot || accountsRoot -> MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.Bold)
                                     else -> MaterialTheme.typography.headlineSmall
                                 },
                                 maxLines = if (workerRelease != null || jobsToolbar) Int.MAX_VALUE else if (pagesState?.project != null) 2 else 1,
@@ -698,17 +768,79 @@ fun FlareGoApp(
                                     )
                                 }
                             if (state.selected == null) {
-                                IconButton(onClick = openConnection, modifier = Modifier.size(44.dp)) {
-                                    Icon(Icons.Default.Add, "连接账号", modifier = Modifier.size(20.dp))
+                                if (state.page !in setOf(Page.ACCOUNTS, Page.JOBS)) {
+                                    IconButton(onClick = openConnection, modifier = Modifier.size(44.dp)) {
+                                        Icon(Icons.Default.Add, "连接账号", modifier = Modifier.size(20.dp))
+                                    }
                                 }
                             } else if(activeModule==null) when (state.page) {
-                                Page.DOMAINS -> if (!renewOpen)
-                                    IconButton(onClick = {
-                                        if (management != null) management.zones.onIntent(ZoneIntent.BeginCreate)
-                                        else controller.navigate(Page.BUY)
-                                    }, modifier = Modifier.size(44.dp).testTag("zone-create")) {
-                                        Icon(Icons.Default.Add, if (management != null) "创建 Cloudflare Zone" else "购买域名", modifier = Modifier.size(20.dp))
+                                Page.DOMAINS -> if (domainsRoot && (registrar != null || management != null)) Box {
+                                    IconButton(
+                                        onClick = { domainAddMenu = true },
+                                        modifier = Modifier.size(48.dp).testTag("domain-add-menu"),
+                                    ) {
+                                        Icon(Icons.Default.Add, "添加域名", modifier = Modifier.size(20.dp))
                                     }
+                                    DropdownMenu(
+                                        expanded = domainAddMenu,
+                                        onDismissRequest = { domainAddMenu = false },
+                                        containerColor = MaterialTheme.colorScheme.surface,
+                                    ) {
+                                        Text(
+                                            "添加域名",
+                                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        if (registrar != null) {
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                        Text(
+                                                            "搜索与购买域名",
+                                                            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                                                            color = MaterialTheme.colorScheme.onSurface,
+                                                        )
+                                                        Text(
+                                                            "查找可注册的域名和价格",
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        )
+                                                    }
+                                                },
+                                                modifier = Modifier.heightIn(min = 48.dp).testTag("domain-add-buy"),
+                                                onClick = {
+                                                    domainAddMenu = false
+                                                    renewDomainName = null
+                                                    controller.navigate(Page.BUY)
+                                                },
+                                            )
+                                        }
+                                        if (management != null) {
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                        Text(
+                                                            "托管已有域名",
+                                                            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                                                            color = MaterialTheme.colorScheme.onSurface,
+                                                        )
+                                                        Text(
+                                                            "将已有域名接入 Cloudflare",
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        )
+                                                    }
+                                                },
+                                                modifier = Modifier.heightIn(min = 48.dp).testTag("domain-add-host"),
+                                                onClick = {
+                                                    domainAddMenu = false
+                                                    management.zones.onIntent(ZoneIntent.BeginCreate)
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
                                 Page.RESOURCES -> if (!pagesActive && !nestedResource && state.resourceKind.product() in state.supportedProducts)
                                     IconButton(onClick = { dialog = DialogState.Create }, modifier = Modifier.size(48.dp)) {
                                         Icon(Icons.Default.Add, "创建资源", modifier = Modifier.size(20.dp))
@@ -739,10 +871,7 @@ fun FlareGoApp(
                                             onClick = { homeMenu = false; controller.navigate(Page.JOBS) })
                                     }
                                 }
-                                Page.ACCOUNTS ->
-                                    IconButton(onClick = openConnection, modifier = Modifier.size(44.dp)) {
-                                        Icon(Icons.Default.Add, "连接账号", modifier = Modifier.size(20.dp))
-                                    }
+                                Page.ACCOUNTS -> Unit
                                 Page.BILLING -> {
                                     val canRead = ProductKey.BILLING in state.supportedProducts
                                     IconButton(onClick = controller::refresh, enabled = canRead && !state.loading,
@@ -785,7 +914,7 @@ fun FlareGoApp(
                                         )
                                     }
                             }
-                            if (updateState?.available != null)
+                            if (updateState?.available != null && state.page != Page.ACCOUNTS)
                                 IconButton(
                                     onClick = { controller.navigate(Page.ACCOUNTS) },
                                     modifier = Modifier.size(44.dp),
@@ -819,7 +948,11 @@ fun FlareGoApp(
                         if (!detail && state.selected != null &&
                             state.page in setOf(Page.DOMAINS, Page.RESOURCES, Page.BILLING) &&
                             !(state.page == Page.RESOURCES && (r2State != null || kvState != null || d1State != null || pagesActive))) {
-                            ReadStatus(currentObservedAtMs, isCurrentFromCache, isCurrentPageLoading)
+                            ReadStatus(
+                                currentObservedAtMs,
+                                isCurrentFromCache,
+                                loading = if (domainsRoot) false else isCurrentPageLoading,
+                            )
                         }
                         if (searchOpen && searchEnabled)
                             OutlinedTextField(
@@ -828,7 +961,7 @@ fun FlareGoApp(
                                 placeholder = {
                                     Text(
                                         when {
-                                            state.page == Page.DOMAINS -> "搜索域名"
+                                            state.page == Page.DOMAINS -> "筛选现有域名"
                                             state.page == Page.DNS -> "搜索记录名称或内容"
                                             state.page == Page.JOBS -> "搜索操作"
                                             pagesActive -> "搜索项目名称"
@@ -861,8 +994,8 @@ fun FlareGoApp(
                                     }
                                 },
                             )
-                        if (state.loading && activeModule==null) LinearProgressIndicator(Modifier.fillMaxWidth())
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        if (state.loading && activeModule==null && !domainsRoot) LinearProgressIndicator(Modifier.fillMaxWidth())
+                        if (!accountsRoot) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     }
                 },
                 bottomBar = {
@@ -904,7 +1037,7 @@ fun FlareGoApp(
                     Box(Modifier.weight(1f)) {
                         val pageKey=listOf(state.selected?.id.orEmpty(),state.selected?.accountId.orEmpty(),state.page.name).joinToString { "${it.length}:$it" }
                         pageStates.SaveableStateProvider(pageKey) {
-                        if (state.selected == null && state.page != Page.ACCOUNTS) {
+                        if (state.selected == null && state.page !in setOf(Page.ACCOUNTS, Page.JOBS)) {
                             ServiceSetupScreen(openConnection)
                         } else if(activeModule!=null && actualPanelContext!=null && panelPorts!=null) {
                             ManagementPanelHost(actualPanelContext,activeModule,panelPorts,
@@ -990,11 +1123,22 @@ fun FlareGoApp(
                                             }
                                         },
                                         selectedTab=zoneTab,onTabChanged={zoneTab=it}),Modifier.consumeWindowInsets(padding),searchQuery,dnsContent,onRegisterDomain=openRegistrar,registrarContent=registrarDirectory)
-                                } else Column {
-                                    if (state.productLoading) Box(Modifier.padding(horizontal = 20.dp)) {
-                                        DirectoryReadFeedback(state.products[ProductKey.ZONES], controller::refresh, { controller.loadMore(ProductKey.ZONES) })
-                                    }
-                                    DomainsScreen(state, searchQuery, controller::openDomain, onRegisterDomain = openRegistrar, registrarContent = registrarDirectory)
+                                } else {
+                                    DomainsScreen(
+                                        state,
+                                        searchQuery,
+                                        controller::openDomain,
+                                        onRegisterDomain = openRegistrar,
+                                        registrarContent = registrarDirectory,
+                                        feedbackContent = if (state.productLoading) ({
+                                            DirectoryReadFeedback(
+                                                state.products[ProductKey.ZONES],
+                                                controller::refresh,
+                                                { controller.loadMore(ProductKey.ZONES) },
+                                                showLoadingBar = false,
+                                            )
+                                        }) else null,
+                                    )
                                 }
                             }
                             Page.RESOURCES ->
@@ -1158,19 +1302,16 @@ fun FlareGoApp(
                             } else BillingScreen(state) { openConsole(Page.BILLING) }
                             Page.ACCOUNTS ->
                                 AccountsScreen(
-                                    state,
-                                    openConnection,
-                                    { dialog = DialogState.Disconnect(it) },
-                                    {
-                                        updater?.let {
-                                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                Muted("设备")
-                                                UpdatePanel(it)
-                                            }
-                                        }
-                                    },
+                                    state = state,
+                                    connect = openConnection,
+                                    remove = { dialog = DialogState.Disconnect(it) },
                                     needsToken = needsToken,
                                     upgrade = openUpgrade,
+                                    updater = updater,
+                                    openJobs = { controller.navigate(Page.JOBS) },
+                                    onFeedback = { msg ->
+                                        scope.launch { feedback.showSnackbar(msg, duration = SnackbarDuration.Short) }
+                                    },
                                 )
                             Page.JOBS -> JobsScreen(state, searchQuery, jobDetails, reconcileTask)
                             Page.BUY -> if (registrar != null) {

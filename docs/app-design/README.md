@@ -3,7 +3,11 @@
 | 入口 | 用途 |
 | --- | --- |
 | [当前交互稿：方案 A](prototype/index.html) | 原生 App 的设计基准。从总览点最近访问，或用场景入口体验 DNS、Workers、KV、R2、D1 和账单；Pages 入口及项目详情视觉以精修稿为准。 |
+| [账号页紧凑设计稿](prototype/index.html#accounts) | 账号身份优先；连接收成轻入口，「应用更新」点一次即可检查，已知有新版时直接开始更新；「应用更新设置」单独管理通道和自动检查。可切换[未连接](prototype/index.html?account=empty#accounts)和[有新版本](prototype/index.html?account=update#accounts)示例。 |
 | [域名购买、续费与解析交互稿](prototype/index.html#domains) | 输入 example，点选任一候选行即可查看该域名的实时报价（不扣款），再确认购买、查询注册结果与首次解析；手动续费在官方控制台完成，返回后读取到期日。仅示例，不产生费用。 |
+| [域名页：添加菜单](prototype/index.html?entry=actions#domains) | 正文优先展示「DNS 托管」，随后是「注册与续费」；顶栏放大镜筛选现有域名，右上角「＋」中选择「搜索与购买域名」或「托管已有域名」。 |
+| [顶栏轻量刷新设计稿](prototype/index.html?refresh=cached#domains) | 当前页的普通读取共用标题旁一个 16dp 指示，结束后淡出或直接隐藏并保留槽位。已有数据不清屏，无缓存不提前判空；短于约 250ms 的读取不亮灯。仅当前视图未完成的读取计入，不让别页请求拖住图标。搜索、列表和下拉释放后不再重复显示进度。有明确后果的操作（付款、安装等）保留专属反馈。可点[无缓存首次加载](prototype/index.html?refresh=cold#domains)或[失败重试](prototype/index.html?refresh=failure#domains)；示例动画约 5 秒，不访问云。 |
+| [已注册域名缺权限](prototype/index.html?registrar=denied#domains) | 注册列表受限时，仅在「已注册域名」行标记需授权，点开查看原因与重试，不遮挡已托管域名。 |
 | [Pages 部署工作区精修稿](prototype/pages-polish/index.html) | Pages 目录与项目详情的已确认视觉基准（`#directory`、`#project`、`#failure`）：顶栏搜索、浅青灰页首、白底「生产部署」「预览部署」、当前生产首行与原位展开；与旧版 Pages 卡片稿重叠时以此稿为准，不以临时预览路径作为产品入口。 |
 | [全应用页面画册](prototype/atlas/index.html) | 按对象、状态和规划查漏。画册的一个画面不等于 App 要新增一层导航；与当前交互稿重叠时，以当前稿为准。 |
 | [画册 ID ↔ 原生入口覆盖表](native-coverage.md) | 对照 134 个场景、对应真入口、验证方法及能力边界。 |

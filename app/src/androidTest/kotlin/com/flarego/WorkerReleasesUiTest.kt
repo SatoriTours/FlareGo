@@ -378,11 +378,13 @@ class WorkerReleasesUiTest {
         assertTrue(identities.count { it.boundsInWindow.width > 0f } == 1)
         compose.onNodeWithContentDescription("切换云账号").assertDoesNotExist()
         capture("accounts-connected-single", wholeWindow = true)
-        compose.onNodeWithText("断开连接").assertIsDisplayed()
         val identity = compose.onNode(hasText(accountA) and hasAnyAncestor(hasScrollToNodeAction()))
             .assertIsDisplayed().getUnclippedBoundsInRoot()
         val updates = compose.onNodeWithText("应用更新").assertIsDisplayed().getUnclippedBoundsInRoot()
         assertTrue("已连接身份必须在应用更新之前", identity.bottom < updates.top)
+        compose.onNode(hasText(accountA) and hasAnyAncestor(hasScrollToNodeAction())).performClick()
+        compose.onNodeWithTag("account-disconnect").assertIsDisplayed()
+        compose.onNodeWithText("断开连接").assertIsDisplayed()
     }
 
     @Test fun switchingAccountReturnsToDirectoryAndNeverShowsPreviousTraffic() {
@@ -769,12 +771,12 @@ class WorkerReleasesUiTest {
     @Test fun mainActivityConnectionDetailsExplainLocalCredentialWithoutExposingIt() {
         install()
         compose.onNodeWithTag("nav-accounts").performClick()
-        compose.onNodeWithTag("connection-details-toggle").performClick()
-        compose.onNodeWithText("凭据已在本机加密保存").assertIsDisplayed()
+        compose.onNode(hasText(accountA) and hasAnyAncestor(hasScrollToNodeAction())).performClick()
+        compose.onNodeWithText("凭据仅保存在本机", substring = true).assertIsDisplayed()
         compose.onNodeWithText("synthetic-m1-a").assertDoesNotExist()
         capture("connection-details", wholeWindow = true)
-        compose.onNodeWithTag("connection-details-toggle").performClick()
-        compose.onNodeWithText("凭据已在本机加密保存").assertDoesNotExist()
+        compose.onNodeWithTag("account-detail-done").performClick()
+        compose.onNodeWithText("凭据仅保存在本机", substring = true).assertDoesNotExist()
     }
 
     @Test fun mainActivityCreateMenuOpensExistingNativeD1Form() {
@@ -809,10 +811,10 @@ class WorkerReleasesUiTest {
     @Test fun mainActivityUpdateNotesScrollToVisibleTruncationBoundaryAndClose() {
         assertTrue(initial.isEmpty())
         compose.onNodeWithTag("nav-accounts").performClick()
-        compose.onNodeWithText("设备").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("此设备").performScrollTo().assertIsDisplayed()
         compose.onNodeWithTag("check-update").performScrollTo().performClick()
         compose.waitUntil(12_000) { model!!.updater.state.value.available?.versionName == "v-fixture" }
-        compose.onNodeWithText("更新说明").performScrollTo().performClick()
+        compose.onNodeWithContentDescription("更新说明").performScrollTo().performClick()
         val notes = compose.onNodeWithText(notesHead, substring = true, useUnmergedTree = true).assertIsDisplayed()
         notes.assertTextEquals(shownNotes)
         compose.onNodeWithText(notesPastLimit, substring = true).assertDoesNotExist()
@@ -838,7 +840,7 @@ class WorkerReleasesUiTest {
         compose.onNodeWithText("说明过长，仅显示前 12000 个字符").assertIsDisplayed()
         compose.onNodeWithText("关闭").assertIsDisplayed().performClick()
         compose.onNode(isDialog()).assertDoesNotExist()
-        compose.onNodeWithText("更新说明").assertIsDisplayed()
+        compose.onNodeWithContentDescription("更新说明").assertIsDisplayed()
         assertEquals(1, updateChecks)
         assertEquals(0, updateDownloads)
         assertNull(model!!.updater.state.value.downloadedPath)
@@ -941,7 +943,7 @@ class WorkerReleasesUiTest {
         val zoneRow = compose.onNodeWithTag("zone-row-$zone")
         compose.waitUntil(12_000) { m.management.zones.state.value.zones.any { it.ref.zoneId == zone } }
         assertRootTitleFits("域名")
-        compose.onNodeWithText("已托管").assertIsDisplayed()
+        compose.onNodeWithText("DNS 托管").assertIsDisplayed()
         zoneRow.assertIsDisplayed()
         capture("domains-directory", wholeWindow = true)
         compose.onNodeWithContentDescription("搜索").performClick()

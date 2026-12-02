@@ -100,7 +100,9 @@ class ManagementIntegrationTest {
         androidx.test.espresso.Espresso.pressBack()
         compose.waitUntil(10000) { m.management.zones.state.value.selected == null && !m.management.zones.state.value.loading }
         compose.onNodeWithTag("zone-row-runtime-zone").assertIsDisplayed()
-        compose.onNodeWithTag("zone-create").performClick()
+        compose.onNodeWithTag("domain-add-menu").performClick()
+        compose.onNodeWithTag("domain-add-buy").assertDoesNotExist()
+        compose.onNodeWithTag("domain-add-host").performClick()
         compose.onNodeWithTag("zone-create-name").assertIsDisplayed()
         androidx.test.espresso.Espresso.pressBack()
         compose.onNodeWithText("放弃修改").assertIsDisplayed().performClick()

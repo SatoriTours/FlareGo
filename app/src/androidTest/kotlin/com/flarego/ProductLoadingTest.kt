@@ -75,7 +75,7 @@ class ProductLoadingTest {
     @Test fun domainTabOnlyLoadsZonesAndShowsLoadedCount() {
         install();compose.onNodeWithTag("nav-domains").performClick()
         compose.onNodeWithText("zone.example").assertIsDisplayed()
-        compose.onNodeWithText("已托管").assertIsDisplayed()
+        compose.onNodeWithText("DNS 托管").assertIsDisplayed()
         compose.runOnIdle {assertEquals(listOf(ProductKey.ZONES),calls)}
     }
     @Test fun productSelectorLoadsOnlyRequestedKindAndPreservesOtherSuccess() {

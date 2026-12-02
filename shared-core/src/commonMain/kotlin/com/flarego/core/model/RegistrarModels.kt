@@ -40,6 +40,7 @@ data class RegistrarSearch(
     val owned: List<RegistrarDomain> = emptyList(),
     val loadingOwned: Boolean = false,
     val ownedError: String? = null,
+    val ownedErrorCode: CloudFailureCode? = null,
     val renewalNotice: String? = null,
     val renewalNoticeDomain: String? = null,
     val consoleUrl: String? = null,

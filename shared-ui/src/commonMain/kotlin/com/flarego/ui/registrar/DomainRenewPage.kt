@@ -1,6 +1,7 @@
 package com.flarego.ui.registrar
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -8,20 +9,29 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.flarego.core.model.AccountScope
+import com.flarego.core.model.CloudFailureCode
 import com.flarego.core.model.RegistrarDomain
 import com.flarego.core.model.RegistrarIntent
 import com.flarego.core.model.RegistrarSearch
@@ -30,63 +40,258 @@ import com.flarego.ui.DirectoryHeading
 import com.flarego.ui.Notice
 
 /**
- * Registrar section at the top of the Domains directory:
- * one entry into "搜索与购买" plus any Cloudflare-registered domains for renewal.
+ * Registrar section at the bottom of the Domains directory ("注册与续费"):
+ * shows Cloudflare-registered domains for renewal, or the explicit permission row / non-permission error.
+ * Buying/searching new domains is initiated from the Domains top-bar "+" menu, not a permanent row here.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RegistrarDirectorySection(
     state: RegistrarSearch?,
     query: String,
-    onOpenSearch: () -> Unit,
+    onOpenSearch: () -> Unit = {},
     onOpenRenew: (String) -> Unit,
     onIntent: (RegistrarIntent) -> Unit,
     modifier: Modifier = Modifier,
     expectedScope: AccountScope? = state?.scope,
 ) {
     val alignedState = state?.takeIf { expectedScope == null || it.scope == expectedScope }
+    val ownedPermissionDenied = isOwnedListPermissionDenied(alignedState)
     val trimmedQuery = query.trim()
     val owned = remember(alignedState?.owned, trimmedQuery) {
         val list = alignedState?.owned.orEmpty()
         if (trimmedQuery.isEmpty()) list
         else list.filter { it.name.contains(trimmedQuery, ignoreCase = true) }
     }
+    var showPermissionSheet by remember(expectedScope, alignedState?.scope) { mutableStateOf(false) }
+    var awaitingRetry by remember(expectedScope, alignedState?.scope) { mutableStateOf(false) }
+    var retryStatus by remember(expectedScope, alignedState?.scope) { mutableStateOf<String?>(null) }
 
-    Column(modifier.fillMaxWidth()) {
-        DirectoryHeading("域名注册", Modifier.padding(horizontal = 20.dp, vertical = 6.dp))
-        DirectoryGroup(Modifier.padding(horizontal = 16.dp).testTag("registrar-directory-group")) {
-            RegistrarDirectoryRow(
-                title = "搜索与购买",
-                subtitle = "查域名及价格",
-                showDivider = owned.isNotEmpty() || alignedState?.loadingOwned == true,
-                onClick = onOpenSearch,
-                modifier = Modifier.testTag("zone-open-registrar"),
-            )
-            if (alignedState?.loadingOwned == true && owned.isEmpty()) {
-                LinearProgressIndicator(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp)
-                        .testTag("registrar-owned-loading"),
-                )
+    LaunchedEffect(
+        alignedState?.scope,
+        alignedState?.loadingOwned,
+        alignedState?.ownedError,
+        alignedState?.ownedErrorCode,
+    ) {
+        if (alignedState == null) {
+            showPermissionSheet = false
+            awaitingRetry = false
+            retryStatus = null
+            return@LaunchedEffect
+        }
+        if (alignedState.loadingOwned) return@LaunchedEffect
+        if (!isOwnedListPermissionDenied(alignedState)) {
+            showPermissionSheet = false
+            awaitingRetry = false
+            retryStatus = null
+        } else if (awaitingRetry) {
+            awaitingRetry = false
+            retryStatus = "仍无读取权限，请检查 Token 权限或账号范围后重试。"
+        }
+    }
+
+    val nonPermissionError = if (ownedPermissionDenied) null else alignedState?.ownedError
+    val showSection = alignedState != null && (ownedPermissionDenied || owned.isNotEmpty() || nonPermissionError != null)
+
+    if (showSection) {
+        Column(modifier.fillMaxWidth()) {
+            DirectoryHeading("注册与续费", Modifier.padding(horizontal = 20.dp, vertical = 6.dp))
+            if (ownedPermissionDenied) {
+                DirectoryGroup(Modifier.padding(horizontal = 16.dp).testTag("registrar-directory-group")) {
+                    RegistrarOwnedPermissionRow(
+                        onClick = {
+                            retryStatus = null
+                            awaitingRetry = false
+                            showPermissionSheet = true
+                        },
+                    )
+                }
+            } else {
+                if (owned.isNotEmpty()) {
+                    DirectoryGroup(Modifier.padding(horizontal = 16.dp).testTag("registrar-directory-group")) {
+                        owned.forEachIndexed { index, domain ->
+                            RegistrarDirectoryRow(
+                                title = domain.name,
+                                subtitle = ownedDomainSubtitle(domain),
+                                showDivider = index < owned.lastIndex,
+                                onClick = { onOpenRenew(domain.name) },
+                                modifier = Modifier.testTag("registrar-owned-${domain.name}"),
+                            )
+                        }
+                    }
+                }
+                nonPermissionError?.let { err ->
+                    Box(Modifier.padding(horizontal = 20.dp, vertical = 4.dp).testTag("registrar-owned-error")) {
+                        Notice(err, onRetry = { onIntent(RegistrarIntent.LoadOwned) })
+                    }
+                }
             }
-            owned.forEachIndexed { index, domain ->
-                RegistrarDirectoryRow(
-                    title = domain.name,
-                    subtitle = ownedDomainSubtitle(domain),
-                    showDivider = index < owned.lastIndex,
-                    onClick = { onOpenRenew(domain.name) },
-                    modifier = Modifier.testTag("registrar-owned-${domain.name}"),
+            Spacer(Modifier.height(6.dp))
+        }
+    }
+
+    if (showPermissionSheet && alignedState != null) {
+        val dismissSheet = {
+            showPermissionSheet = false
+            awaitingRetry = false
+            retryStatus = null
+        }
+        ModalBottomSheet(
+            onDismissRequest = dismissSheet,
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = MaterialTheme.colorScheme.surface,
+        ) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .navigationBarsPadding()
+                    .padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 20.dp)
+                    .testTag("registrar-owned-permission-sheet"),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    "已注册域名",
+                    modifier = Modifier.semantics { heading() },
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface,
                 )
+                Text(
+                    "当前 Token 无法读取这个账号的注册域名列表。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    "请检查 Token 的读取权限和账号范围，调整后再重新读取。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (alignedState.loadingOwned) {
+                    LinearProgressIndicator(
+                        Modifier
+                            .fillMaxWidth()
+                            .testTag("registrar-owned-permission-loading"),
+                    )
+                }
+                retryStatus?.takeUnless { alignedState.loadingOwned }?.let { status ->
+                    Text(
+                        status,
+                        modifier = Modifier
+                            .testTag("registrar-owned-permission-status")
+                            .semantics { liveRegion = LiveRegionMode.Polite },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    TextButton(
+                        onClick = dismissSheet,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("registrar-owned-permission-close"),
+                    ) {
+                        Text("关闭")
+                    }
+                    FilledTonalButton(
+                        onClick = {
+                            awaitingRetry = true
+                            retryStatus = null
+                            onIntent(RegistrarIntent.LoadOwned)
+                        },
+                        enabled = !alignedState.loadingOwned,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("registrar-owned-permission-retry"),
+                    ) {
+                        Text("重新读取")
+                    }
+                }
             }
         }
-        alignedState?.ownedError?.let { err ->
-            Box(Modifier.padding(horizontal = 20.dp, vertical = 4.dp).testTag("registrar-owned-error")) {
-                Notice(err, onRetry = { onIntent(RegistrarIntent.LoadOwned) })
-            }
-        }
-        Spacer(Modifier.height(6.dp))
     }
 }
+
+@Composable
+private fun RegistrarOwnedPermissionRow(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val stacked = LocalDensity.current.fontScale >= 1.5f
+    val light = MaterialTheme.colorScheme.surface.luminance() > 0.5f
+    val badgeBg = if (light) Color(0xFFF5F1E8) else MaterialTheme.colorScheme.tertiaryContainer
+    val badgeFg = if (light) Color(0xFF725F3D) else MaterialTheme.colorScheme.onTertiaryContainer
+    val badge: @Composable () -> Unit = {
+        Row(
+            modifier = Modifier
+                .background(badgeBg, RoundedCornerShape(7.dp))
+                .padding(horizontal = 7.dp, vertical = 3.dp)
+                .testTag("registrar-owned-permission-badge"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Icon(
+                Icons.Outlined.Lock,
+                contentDescription = null,
+                modifier = Modifier.size(14.dp),
+                tint = badgeFg,
+            )
+            Text(
+                "需授权",
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                ),
+                color = badgeFg,
+                maxLines = 1,
+            )
+        }
+    }
+
+    Row(
+        modifier
+            .fillMaxWidth()
+            .clickable(role = Role.Button, onClick = onClick)
+            .heightIn(min = 56.dp)
+            .padding(horizontal = 16.dp, vertical = 10.dp)
+            .testTag("registrar-owned-permission-row"),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (stacked) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    "已注册域名",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                badge()
+            }
+        } else {
+            Text(
+                "已注册域名",
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            badge()
+        }
+        Icon(
+            Icons.Outlined.ChevronRight,
+            contentDescription = null,
+            modifier = Modifier.size(16.dp),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+internal fun isOwnedListPermissionDenied(state: RegistrarSearch?): Boolean =
+    state != null && state.ownedErrorCode == CloudFailureCode.PERMISSION_REQUIRED
 
 @Composable
 private fun RegistrarDirectoryRow(

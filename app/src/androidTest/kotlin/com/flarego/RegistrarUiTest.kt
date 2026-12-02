@@ -149,16 +149,18 @@ class RegistrarUiTest {
         val vm = checkNotNull(model)
         val (primary, sandbox) = seedDemoRuntimeConnections()
 
-        // 1. From real MainActivity Overview -> Domains directory shows 域名注册 + example.com.
+        // 1. From real MainActivity Overview -> Domains directory shows DNS 托管 first, 注册与续费 second (no permanent buy row).
         compose.onNodeWithTag("nav-domains").performClick()
         compose.waitUntil(10_000) { vm.registrar.state.value.owned.any { it.name == "example.com" } }
-        compose.onNodeWithText("域名注册").assertIsDisplayed()
-        compose.onNodeWithTag("zone-open-registrar").assertIsDisplayed()
-        compose.onNodeWithTag("registrar-owned-example.com").assertIsDisplayed()
+        val dnsHeading = compose.onNodeWithText("DNS 托管").assertIsDisplayed().getUnclippedBoundsInRoot()
+        val registrarHeading = compose.onNodeWithText("注册与续费").performScrollTo().assertIsDisplayed().getUnclippedBoundsInRoot()
+        assertTrue("DNS 托管必须在注册与续费之前", dnsHeading.bottom < registrarHeading.top)
+        compose.onNodeWithTag("zone-open-registrar").assertDoesNotExist()
+        compose.onNodeWithTag("registrar-owned-example.com").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("到期日 2027-06-15 · 续费").assertIsDisplayed()
 
         // 2. Demo renewal on example.com: jump previews path only; expiry updates ONLY on explicit refresh.
-        compose.onNodeWithTag("registrar-owned-example.com").performClick()
+        compose.onNodeWithTag("registrar-owned-example.com").performScrollTo().performClick()
         compose.onNodeWithText("续费域名").assertIsDisplayed()
         compose.onNodeWithTag("registrar-renew-expiry").assertTextEquals("2027-06-15")
         compose.onNodeWithTag("registrar-renew-autorenew").assertTextEquals("关闭")
@@ -182,10 +184,11 @@ class RegistrarUiTest {
 
         // Back to Domains directory shows updated expiry.
         compose.onNodeWithContentDescription("返回").performClick()
-        compose.onNodeWithText("到期日 2028-06-15 · 续费").assertIsDisplayed()
+        compose.onNodeWithText("到期日 2028-06-15 · 续费").performScrollTo().assertIsDisplayed()
 
-        // 3. Search "example" -> pick 2nd row (example.org) -> confirm USD 9.48; 1st row (example.net) has NO submission.
-        compose.onNodeWithTag("zone-open-registrar").performClick()
+        // 3. Search "example" via top-bar "+" menu -> "搜索与购买域名".
+        compose.onNodeWithTag("domain-add-menu").performClick()
+        compose.onNodeWithTag("domain-add-buy").performClick()
         compose.onNodeWithText("搜索与购买").assertIsDisplayed()
         compose.onNodeWithTag("registrar-search-field").performTextInput("example")
         compose.onNodeWithTag("registrar-search-field").performImeAction()
@@ -292,7 +295,8 @@ class RegistrarUiTest {
 
         // 7. Account switch from Page.BUY routes to the new account's Page.DOMAINS first:
         // verify new account's directory isolation before opening its own search & purchase entry.
-        compose.onNodeWithTag("zone-open-registrar").performClick()
+        compose.onNodeWithTag("domain-add-menu").performClick()
+        compose.onNodeWithTag("domain-add-buy").performClick()
         compose.onNodeWithTag("registrar-result-example.net").performClick()
         compose.waitUntil(10_000) { vm.registrar.state.value.quote?.name == "example.net" }
         compose.onNodeWithTag("registrar-sheet-cancel").performScrollTo().performClick()
@@ -314,8 +318,9 @@ class RegistrarUiTest {
         compose.onNodeWithTag("registrar-owned-example.org").assertDoesNotExist()
         compose.onNodeWithTag("zone-row-zone-demo").assertDoesNotExist()
 
-        // Enter sandbox's own registrar entry from DOMAINS and verify clean empty search & no stale quote/orders.
-        compose.onNodeWithTag("zone-open-registrar").performScrollTo().performClick()
+        // Enter sandbox's own registrar entry from DOMAINS top-bar "+" menu and verify clean empty search & no stale quote/orders.
+        compose.onNodeWithTag("domain-add-menu").performClick()
+        compose.onNodeWithTag("domain-add-buy").performClick()
         compose.waitUntil(10_000) { vm.controller.state.value.page == Page.BUY }
         compose.onNodeWithTag("registrar-action-sheet").assertDoesNotExist()
         compose.onNodeWithTag("registrar-orders-section").assertDoesNotExist()
@@ -579,15 +584,25 @@ class RegistrarUiTest {
                 val controller = remember {
                     AppController(scope, SessionFactory { DemoSession(it) }, MemoryStore(), demoConnections)
                 }
+                val registrar = remember {
+                    RegistrarController(scope, { _, _, _ -> emptyList() }, enabled = { true })
+                }
                 appController = controller
-                FlareGoApp(controller, {}, {}, management = CloudflareManagement(dnsPort, zonePort))
+                FlareGoApp(
+                    controller,
+                    {},
+                    {},
+                    management = CloudflareManagement(dnsPort, zonePort),
+                    registrar = registrar,
+                )
             }
         }
         compose.waitForIdle()
 
-        // Walk real DOMAINS directory (selected = null) -> BUY entry first.
+        // Walk real DOMAINS directory (selected = null) -> top-bar "+" menu -> BUY entry first.
         compose.onNodeWithTag("nav-domains").performClick()
-        compose.onNodeWithTag("zone-open-registrar").performScrollTo().assertIsDisplayed().performClick()
+        compose.onNodeWithTag("domain-add-menu").performClick()
+        compose.onNodeWithTag("domain-add-buy").performClick()
         compose.runOnIdle {
             assertEquals(Page.BUY, appController.state.value.page)
             // Now inject stale oldZone right before opening targetZone from the allowed BUY source.
@@ -842,7 +857,8 @@ class RegistrarUiTest {
 
         compose.runOnIdle { viewMode = 2 }
         compose.onNodeWithTag("registrar-owned-example.com").assertDoesNotExist()
-        compose.onNodeWithTag("zone-open-registrar").assertIsDisplayed()
+        compose.onNodeWithTag("registrar-directory-group").assertDoesNotExist()
+        compose.onNodeWithText("注册与续费").assertDoesNotExist()
 
         compose.runOnIdle {
             assertTrue(intents.isEmpty())
@@ -1049,5 +1065,230 @@ class RegistrarUiTest {
             .performScrollToNode(hasTestTag("registrar-order-stuck.org"))
         compose.onNodeWithTag("registrar-order-stuck.org").assertIsDisplayed().performClick()
         compose.runOnIdle { assertEquals(listOf(RegistrarIntent.Select("stuck.org")), emitted) }
+    }
+
+    @Test
+    fun ownedListPermissionDeniedShowsInCardRowSheetRetryAndKeepsSearchAndHostedZonesIndependent() {
+        val connA = Connection("perm-acct-a", "主账号", "0123456789abcdef0123456789abcdef")
+        val scopeA = AccountScope(connA.id, connA.accountId)
+        val hostedZone = ZoneDetails(
+            ZoneScope(scopeA, "zone-hosted-1"),
+            "example.com",
+            "active",
+            false,
+            "full",
+            listOf("ada.ns.cloudflare.com"),
+            JsonObject(emptyMap()),
+        )
+        val listCallAccounts = mutableListOf<AccountScope>()
+        var listOutcome = "denied"
+        val session = object : RegistrarSession {
+            override suspend fun search(account: AccountScope, keyword: String, limit: Int) = emptyList<RegistrarCandidate>()
+            override suspend fun check(account: AccountScope, name: String) = error("unused")
+            override suspend fun requirePurchasePermission(account: AccountScope, name: String) = error("unused")
+            override suspend fun register(account: AccountScope, name: String, beforeSend: RegistrarDispatch) = error("unused")
+            override suspend fun status(account: AccountScope, name: String) = error("unused")
+            override suspend fun list(account: AccountScope): List<RegistrarDomain> {
+                listCallAccounts += account
+                return when (listOutcome) {
+                    "denied" -> throw CloudFailure(
+                        CloudFailureCode.PERMISSION_REQUIRED,
+                        "无访问权限；请检查 Token 的服务权限和账号范围",
+                    )
+                    "network" -> throw CloudFailure(
+                        CloudFailureCode.UNAVAILABLE,
+                        "网络连接失败（非权限错误）",
+                    )
+                    else -> listOf(RegistrarDomain("owned.example", "2027-06-15T00:00:00Z", false, "active"))
+                }
+            }
+            override suspend fun get(account: AccountScope, name: String) = error("unused")
+            override suspend fun zone(account: AccountScope, name: String) = null
+        }
+
+        val zoneState = MutableStateFlow(ZonePageState(account = scopeA, zones = listOf(hostedZone)))
+        val zonePort = object : ZonePagePort {
+            override val state: StateFlow<ZonePageState> = zoneState
+            override fun onIntent(intent: ZoneIntent) = Unit
+        }
+        val dnsPort = object : DnsPagePort {
+            override val state: StateFlow<DnsPageState> = MutableStateFlow(DnsPageState())
+            override fun onIntent(intent: DnsIntent) = Unit
+        }
+        lateinit var registrarRef: RegistrarController
+        lateinit var appControllerRef: AppController
+
+        compose.runOnUiThread {
+            compose.activity.setContent {
+                val scope = rememberCoroutineScope()
+                val appController = remember {
+                    AppController(scope, SessionFactory { DemoSession(it) }, MemoryStore(), listOf(connA))
+                }
+                val registrar = remember {
+                    RegistrarController(
+                        scope = scope,
+                        search = { acct, kw, lim -> session.search(acct, kw, lim) },
+                        enabled = { true },
+                        session = { session },
+                    )
+                }
+                appControllerRef = appController
+                registrarRef = registrar
+                FlareGoApp(
+                    controller = appController,
+                    disconnect = {},
+                    openConsole = {},
+                    management = CloudflareManagement(dnsPort, zonePort),
+                    registrar = registrar,
+                )
+            }
+        }
+        compose.waitForIdle()
+
+        compose.onNodeWithTag("nav-domains").performClick()
+        compose.waitUntil(5_000) {
+            registrarRef.state.value.ownedErrorCode == CloudFailureCode.PERMISSION_REQUIRED &&
+                !registrarRef.state.value.loadingOwned
+        }
+
+        // DNS 托管 precedes 注册与续费; in-card permission row replaces floating Notice/retry; buy entry is in "+" menu.
+        compose.onNodeWithTag("registrar-owned-error").assertDoesNotExist()
+        compose.onNodeWithTag("zone-open-registrar").assertDoesNotExist()
+        val dnsTitle = compose.onNodeWithText("DNS 托管").assertIsDisplayed().getUnclippedBoundsInRoot()
+        val regTitle = compose.onNodeWithText("注册与续费").performScrollTo().assertIsDisplayed().getUnclippedBoundsInRoot()
+        assertTrue("DNS 托管必须在注册与续费之前", dnsTitle.bottom < regTitle.top)
+        compose.onNodeWithTag("registrar-owned-permission-row").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag("registrar-owned-permission-badge").assertIsDisplayed()
+        compose.onNodeWithText("已注册域名").assertIsDisplayed()
+        compose.onNodeWithText("需授权").assertIsDisplayed()
+        compose.onNodeWithTag("zone-row-zone-hosted-1").performScrollTo().assertIsDisplayed()
+
+        // Top-bar "+" menu buy entry remains usable and returns cleanly.
+        compose.onNodeWithTag("domain-add-menu").performClick()
+        compose.onNodeWithTag("domain-add-buy").performClick()
+        compose.waitUntil(5_000) { appControllerRef.state.value.page == Page.BUY }
+        compose.onNodeWithContentDescription("返回").performClick()
+        compose.waitUntil(5_000) { appControllerRef.state.value.page == Page.DOMAINS }
+        compose.waitUntil(5_000) { !registrarRef.state.value.loadingOwned }
+
+        // Tap whole permission row -> opens BottomSheet with guidance, close & LoadOwned retry.
+        val callsBeforeSheet = listCallAccounts.size
+        compose.onNodeWithTag("registrar-owned-permission-row").performScrollTo().performClick()
+        compose.onNodeWithTag("registrar-owned-permission-sheet").assertIsDisplayed()
+        compose.onNodeWithText("当前 Token 无法读取这个账号的注册域名列表。").assertIsDisplayed()
+        compose.onNodeWithText("请检查 Token 的读取权限和账号范围，调整后再重新读取。").assertIsDisplayed()
+        compose.onNodeWithTag("registrar-owned-permission-close").performClick()
+        compose.onNodeWithTag("registrar-owned-permission-sheet").assertDoesNotExist()
+        compose.runOnIdle { assertEquals(callsBeforeSheet, listCallAccounts.size) }
+
+        // Reopen and retry while still denied -> triggers LoadOwned for scopeA only and shows live feedback.
+        compose.onNodeWithTag("registrar-owned-permission-row").performClick()
+        compose.onNodeWithTag("registrar-owned-permission-retry").performClick()
+        compose.waitUntil(5_000) { listCallAccounts.size == callsBeforeSheet + 1 && !registrarRef.state.value.loadingOwned }
+        compose.onNodeWithTag("registrar-owned-permission-status").assertIsDisplayed()
+        compose.runOnIdle { assertTrue(listCallAccounts.all { it == scopeA }) }
+
+        // Retry with non-permission network error closes sheet and restores normal floating Notice (not mislabeled).
+        listOutcome = "network"
+        compose.onNodeWithTag("registrar-owned-permission-retry").performClick()
+        compose.waitUntil(5_000) { listCallAccounts.size == callsBeforeSheet + 2 && !registrarRef.state.value.loadingOwned }
+        compose.onNodeWithTag("registrar-owned-permission-sheet").assertDoesNotExist()
+        compose.onNodeWithTag("registrar-owned-permission-row").assertDoesNotExist()
+        compose.onNodeWithTag("registrar-owned-error").assertIsDisplayed()
+
+        // Deny again, reopen sheet, then succeed -> sheet closes and registered domain row renders.
+        listOutcome = "denied"
+        compose.onNodeWithText("重试").performClick()
+        compose.waitUntil(5_000) {
+            registrarRef.state.value.ownedErrorCode == CloudFailureCode.PERMISSION_REQUIRED &&
+                !registrarRef.state.value.loadingOwned
+        }
+        compose.onNodeWithTag("registrar-owned-permission-row").performClick()
+        listOutcome = "ok"
+        compose.onNodeWithTag("registrar-owned-permission-retry").performClick()
+        compose.waitUntil(5_000) {
+            registrarRef.state.value.owned.any { it.name == "owned.example" } &&
+                !registrarRef.state.value.loadingOwned
+        }
+        compose.onNodeWithTag("registrar-owned-permission-sheet").assertDoesNotExist()
+        compose.onNodeWithTag("registrar-owned-permission-row").assertDoesNotExist()
+        compose.onNodeWithTag("registrar-owned-owned.example").assertIsDisplayed()
+    }
+
+    @Test
+    fun ownedPermissionRowIsolatesAccountsAndAdaptsToDarkNarrowLargeFont() {
+        val intents = mutableListOf<RegistrarIntent>()
+        val scopeHolder = mutableStateOf(accountA)
+        val stateHolder = mutableStateOf(
+            RegistrarSearch(
+                scope = accountA,
+                ownedError = "无访问权限；请检查 Token 的服务权限和账号范围",
+                ownedErrorCode = CloudFailureCode.PERMISSION_REQUIRED,
+            ),
+        )
+        val darkLargeNarrow = mutableStateOf(false)
+
+        compose.runOnUiThread {
+            compose.activity.setContent {
+                val density = LocalDensity.current
+                CompositionLocalProvider(
+                    LocalDensity provides Density(density.density, if (darkLargeNarrow.value) 2f else 1f),
+                ) {
+                    FlareGoTheme(darkTheme = darkLargeNarrow.value) {
+                        Surface(
+                            modifier = if (darkLargeNarrow.value) Modifier.width(320.dp).fillMaxHeight()
+                            else Modifier.fillMaxSize(),
+                        ) {
+                            RegistrarDirectorySection(
+                                state = stateHolder.value,
+                                query = "",
+                                onOpenSearch = {},
+                                onOpenRenew = {},
+                                onIntent = { intents += it },
+                                expectedScope = scopeHolder.value,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        compose.waitForIdle()
+
+        // Open BottomSheet on account A, then switch expectedScope to account B before state updates.
+        compose.onNodeWithTag("registrar-owned-permission-row").assertIsDisplayed().performClick()
+        compose.onNodeWithTag("registrar-owned-permission-sheet").assertIsDisplayed()
+        compose.runOnIdle { scopeHolder.value = accountB }
+        compose.onNodeWithTag("registrar-owned-permission-sheet").assertDoesNotExist()
+        compose.onNodeWithTag("registrar-owned-permission-row").assertDoesNotExist()
+        compose.onNodeWithTag("registrar-directory-group").assertDoesNotExist()
+        compose.runOnIdle { assertTrue(intents.isEmpty()) }
+
+        // Untyped or network error containing localized "权限" text must NOT trigger the permission row.
+        compose.runOnIdle {
+            stateHolder.value = RegistrarSearch(
+                scope = accountB,
+                ownedError = "无访问权限（来自非类型化错误）",
+                ownedErrorCode = CloudFailureCode.UNAVAILABLE,
+            )
+        }
+        compose.onNodeWithTag("registrar-owned-permission-row").assertDoesNotExist()
+        compose.onNodeWithTag("registrar-owned-error").assertIsDisplayed()
+
+        // Dark mode + 320dp + 2.0x large font keeps row, badge and BottomSheet actions readable and >= 48dp.
+        compose.runOnIdle {
+            stateHolder.value = RegistrarSearch(
+                scope = accountB,
+                ownedError = "无访问权限；请检查 Token 的服务权限和账号范围",
+                ownedErrorCode = CloudFailureCode.PERMISSION_REQUIRED,
+            )
+            darkLargeNarrow.value = true
+        }
+        compose.onNodeWithTag("registrar-owned-permission-row").assertIsDisplayed().assertHeightIsAtLeast(48.dp)
+        compose.onNodeWithTag("registrar-owned-permission-badge").assertIsDisplayed()
+        compose.onNodeWithTag("registrar-owned-permission-row").performClick()
+        compose.onNodeWithTag("registrar-owned-permission-sheet").assertIsDisplayed()
+        compose.onNodeWithTag("registrar-owned-permission-close").performScrollTo().assertIsDisplayed().assertHeightIsAtLeast(48.dp)
+        compose.onNodeWithTag("registrar-owned-permission-retry").performScrollTo().assertIsDisplayed().assertHeightIsAtLeast(48.dp).performClick()
+        compose.runOnIdle { assertEquals(listOf(RegistrarIntent.LoadOwned), intents) }
     }
 }
