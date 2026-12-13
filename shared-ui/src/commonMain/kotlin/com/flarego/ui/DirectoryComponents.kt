@@ -32,10 +32,8 @@ internal fun DirectoryReadFeedback(
     more: () -> Unit,
     showReadState: Boolean = true,
     showPagination: Boolean = true,
-    showLoadingBar: Boolean = true,
 ) {
     if (showReadState) {
-        if (showLoadingBar && state?.loading == true) LinearProgressIndicator(Modifier.fillMaxWidth())
         state?.error?.let { Notice(it.publicMessage, refresh) }
     }
     if (showPagination && state?.observedAtMs != null && !state.allPagesLoaded) {

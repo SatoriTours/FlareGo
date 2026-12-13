@@ -50,6 +50,7 @@ class DnsBatchUiTest {
                         ?.hideSoftInputFromWindow(view.windowToken, 0)
                 }
         }
+        androidx.test.espresso.Espresso.closeSoftKeyboard()
         if (android.os.Build.VERSION.SDK_INT >= 30) {
             compose.waitUntil(5_000) {
                 android.view.inspector.WindowInspector.getGlobalWindowViews().none {
@@ -60,10 +61,10 @@ class DnsBatchUiTest {
         compose.waitForIdle()
     }
     // These leaf tests check the batch editor contract, not Android touch routing. Dismiss the
-    // IME before scrolling so imePadding() cannot shift the bottom action out of the viewport.
+    // IME so imePadding() cannot shift the bottom action out of the viewport.
     private fun saveRecordEditor() {
         hideKeyboard()
-        compose.onNodeWithTag("dns-preview").performScrollTo().assertIsDisplayed().assertIsEnabled()
+        compose.onNodeWithTag("dns-preview").assertIsDisplayed().assertIsEnabled()
             .performSemanticsAction(SemanticsActions.OnClick)
     }
 
@@ -94,7 +95,7 @@ class DnsBatchUiTest {
         }
         click("dns-type-SRV"); edit("dns-name", "_sip._tcp")
         edit("dns-data-priority", "10"); edit("dns-data-weight", "0"); edit("dns-data-port", "443"); edit("dns-data-target", "sip.example.com")
-        compose.onNodeWithText("加入批量草稿").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("加入批量草稿").assertIsDisplayed()
         saveRecordEditor()
         compose.runOnIdle {
             val input = parsed(h).posts.single()
@@ -107,7 +108,7 @@ class DnsBatchUiTest {
     @Test fun deletePatchPutPostCountsAndOrderFollowGroupsAndUserOrder() {
         val h = install(); createTxt("second"); createTxt("first")
         selectRecord(DnsBatchKind.PUT,"put"); edit("dns-content","replacement"); saveRecordEditor()
-        selectRecord(DnsBatchKind.PATCH,"patch"); edit("dns-comment","changed"); saveRecordEditor()
+        selectRecord(DnsBatchKind.PATCH,"patch"); click("dns-advanced"); edit("dns-comment","changed"); saveRecordEditor()
         selectRecord(DnsBatchKind.DELETE,"delete"); click("db-delete-add")
         compose.onNodeWithTag("db-counts").performScrollTo().assertTextContains("DELETE 1",substring=true).assertTextContains("PATCH 1",substring=true)
             .assertTextContains("PUT 1",substring=true).assertTextContains("POST 2",substring=true)
@@ -131,7 +132,7 @@ class DnsBatchUiTest {
 
     @Test fun patchRetainsExplicitFalseZeroEmptyAndOmitsUntouchedValues() {
         val h = install(); selectRecord(DnsBatchKind.PATCH,"srv")
-        edit("dns-data-weight","0"); edit("dns-comment",""); saveRecordEditor()
+        edit("dns-data-weight","0"); click("dns-advanced"); edit("dns-comment",""); saveRecordEditor()
         compose.runOnIdle { assertEquals(Json.parseToJsonElement("""{"data":{"weight":0},"comment":""}"""),parsed(h).patches.single().fields) }
         selectRecord(DnsBatchKind.PATCH,"proxy"); click("dns-proxied"); saveRecordEditor()
         compose.runOnIdle { assertEquals(Json.parseToJsonElement("""{"proxied":false}"""),parsed(h).patches.last().fields); assertTrue(previews(h).isEmpty()) }
@@ -140,8 +141,9 @@ class DnsBatchUiTest {
     @Test fun patchNameIsExplicitAndTypeChangeRequiresPut() {
         val h = install(); selectRecord(DnsBatchKind.PATCH,"patch"); edit("dns-name","renamed"); saveRecordEditor()
         compose.runOnIdle { assertEquals(Json.parseToJsonElement("""{"name":"renamed.example.com"}"""),parsed(h).patches.single().fields) }
-        click("db-remove-PATCH-0"); selectRecord(DnsBatchKind.PATCH,"patch"); click("dns-type-A"); edit("dns-content","198.51.100.1"); saveRecordEditor()
-        compose.onNodeWithTag("db-editor-error").performScrollTo().assertTextContains("PUT",substring=true)
+        click("db-remove-PATCH-0"); selectRecord(DnsBatchKind.PATCH,"patch")
+        compose.onNodeWithTag("dns-type-A").assertDoesNotExist()
+        compose.onNodeWithTag("dns-editor-context").assertTextContains("TXT", substring = true)
         compose.runOnIdle { assertTrue(parsed(h).patches.isEmpty()); assertTrue(previews(h).isEmpty()) }
     }
 
@@ -237,6 +239,7 @@ class DnsBatchUiTest {
         selectRecord(DnsBatchKind.DELETE,"delete"); click("db-delete-add")
         compose.onNodeWithTag("db-editor-error").performScrollTo().assertTextContains("重复",substring=true)
         click("db-editor-cancel"); selectRecord(DnsBatchKind.PATCH,"delete")
+        click("dns-advanced")
         assertField("dns-comment", "before")
         edit("dns-comment","change")
         assertField("dns-comment", "change")
@@ -249,7 +252,7 @@ class DnsBatchUiTest {
 
     @Test fun semanticDuplicatePostsAreRejectedIncludingIpv6AndDefaults() {
         val h = install(); click("db-add-POST"); click("dns-type-AAAA"); edit("dns-name","ipv6"); edit("dns-content","2001:db8::1"); saveRecordEditor()
-        click("db-add-POST"); click("dns-type-AAAA"); edit("dns-name","IPV6.EXAMPLE.COM."); edit("dns-content","2001:0db8:0:0:0:0:0:1"); edit("dns-ttl","1"); saveRecordEditor()
+        click("db-add-POST"); click("dns-type-AAAA"); edit("dns-name","IPV6.EXAMPLE.COM."); edit("dns-content","2001:0db8:0:0:0:0:0:1"); click("dns-ttl-1"); saveRecordEditor()
         compose.onNodeWithTag("db-editor-error").performScrollTo().assertTextContains("重复",substring=true)
         compose.runOnIdle { assertEquals(1,parsed(h).posts.size); assertTrue(previews(h).isEmpty()) }
     }
@@ -259,7 +262,7 @@ class DnsBatchUiTest {
         compose.runOnIdle { assertEquals(DnsBatchIntent.DraftInvalidated,h.intents.last()) }
         saveRecordEditor()
         compose.onNodeWithTag("dns-data-port").performScrollTo().assertTextContains("oops")
-        compose.onNodeWithTag("dns-form-error").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag("dns-form-error").assertIsDisplayed()
         compose.runOnIdle { assertTrue(h.intents.none { it is DnsBatchIntent.DraftChanged || it is DnsBatchIntent.Preview }); assertTrue(confirms(h).isEmpty()) }
     }
 
@@ -329,7 +332,8 @@ class DnsBatchUiTest {
     private fun tamperedPatch(change: (DnsBatchPreviewItem) -> DnsBatchPreviewItem) {
         val h = install()
         selectRecord(DnsBatchKind.PATCH, "patch")
-        compose.onNodeWithTag("dns-type-TXT").assertIsSelected()
+        compose.onNodeWithTag("dns-editor-context").assertTextContains("TXT", substring = true)
+        click("dns-advanced")
         assertField("dns-comment", "before")
         edit("dns-comment", "changed")
         assertField("dns-comment", "changed")
@@ -559,7 +563,7 @@ class DnsBatchUiTest {
     private fun posts(n:Int)=DnsBatchInput(posts=(0 until n).map { DnsRecordInput("TXT","item-$it.example.com",buildJsonObject { put("content","item-$it") }) })
     private fun screenshot(name:String) {
         compose.waitForIdle();val i=InstrumentationRegistry.getInstrumentation()
-        val dir=File(i.targetContext.getExternalFilesDir(null),"task5-panel-screenshots").apply { mkdirs() }
+        val dir=domainEvidenceDir() ?: File(i.targetContext.getExternalFilesDir(null),"task5-panel-screenshots").apply { mkdirs() }
         i.uiAutomation.takeScreenshot()?.let { b->File(dir,"$name.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG,100,it) };b.recycle() }
     }
 }

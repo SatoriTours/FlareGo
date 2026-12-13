@@ -5,10 +5,15 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.background
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.*
@@ -27,7 +32,6 @@ import com.flarego.core.cloudflare.generated.DnsSchemas
 import com.flarego.core.model.OperationTask
 import com.flarego.core.model.TaskState
 import com.flarego.core.ports.DnsFilter
-import com.flarego.ui.EmptyState
 import com.flarego.ui.Notice
 import com.flarego.ui.Pill
 import com.flarego.ui.ReadStatus
@@ -43,82 +47,143 @@ internal fun DnsRecordsBody(
     onIntent: (DnsIntent) -> Unit,
     onBatch: (() -> Unit)? = null,
     managementActions: (@Composable () -> Unit)? = null,
+    sections: DomainSections? = null,
 ) {
     var more by remember(state.scope) { mutableStateOf(false) }
     var filters by remember(state.scope) { mutableStateOf(false) }
     var search by rememberSaveable(state.scope) { mutableStateOf(false) }
     var name by rememberSaveable(state.scope, state.filter.name) { mutableStateOf(state.filter.name.orEmpty()) }
-    var selectedId by remember(state.scope) { mutableStateOf(state.detail?.id) }
+    var selectedId by remember(state.scope, state.detail?.id) { mutableStateOf(state.detail?.id) }
     val open: (String) -> Unit = { id -> selectedId = id; onIntent(DnsIntent.Open(id)) }
     val close: () -> Unit = { selectedId = null; onIntent(DnsIntent.CloseDetail) }
     val detail = selectedId?.let { id -> state.detail?.takeIf { it.id == id } ?: state.rows.firstOrNull { it.id == id } }
-    Column(Modifier.fillMaxSize()) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                "DNS 记录",
-                Modifier.weight(1f),
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            IconButton(onClick = { search = !search }, modifier = Modifier.testTag("dns-search-toggle")) {
-                Icon(Icons.Outlined.Search, "搜索记录")
-            }
-            IconButton(onClick = { more = true }, modifier = Modifier.testTag("dns-more")) {
-                Icon(Icons.Outlined.MoreHoriz, "更多 DNS 操作")
+    var localFull by rememberSaveable(state.scope) { mutableStateOf(false) }
+    fun setFull(full: Boolean) { if (sections != null) sections.onFullChange(full) else localFull = full }
+    val full = (sections?.full ?: localFull) || state.filter != DnsFilter()
+    val list = rememberLazyListState(if (sections?.focusRegistration == true) 1 else 0)
+    fun showFullList() {
+        if (detail != null) close()
+        setFull(true)
+    }
+    fun leaveFullList() {
+        search = false
+        setFull(false)
+        name = ""
+        if (state.filter != DnsFilter()) state.scope?.let { onIntent(DnsIntent.Load(it)) }
+    }
+    com.flarego.ui.AppBackHandler(full && detail == null && !more && !filters && sections == null) { leaveFullList() }
+    val readable = !state.readPermissionDenied && state.zoneName != null
+    val count = when {
+        !readable -> ""
+        state.total == state.rows.size.toLong() && state.next == null && !state.fromCache -> " · ${state.total} 条"
+        state.rows.isNotEmpty() || (!state.loading && state.error == null) -> " · 已加载 ${state.rows.size} 条"
+        else -> ""
+    }
+    val header: @Composable () -> Unit = {
+        Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text((if (full) "全部记录" else "DNS 解析") + count,
+                Modifier.weight(1f).then(if (sections == null) Modifier else Modifier
+                    .testTag("zone-tab-dns").semantics { selected = true }
+                    .clickable { leaveFullList() }),
+                style = MaterialTheme.typography.titleSmall)
+            if (full) TextButton(onClick = { leaveFullList() }, enabled = !state.loading) { Text("收起") }
+            if (readable) {
+                IconButton(onClick = { showFullList(); search = !search }, modifier = Modifier.testTag("dns-search-toggle")) {
+                    Icon(Icons.Outlined.Search, "搜索记录")
+                }
+                IconButton(onClick = { more = true }, modifier = Modifier.testTag("dns-more")) {
+                    Icon(Icons.Outlined.MoreHoriz, "更多 DNS 操作")
+                }
             }
         }
-        if (search) Row(
-            Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            OutlinedTextField(
-                name,
-                { name = it },
-                singleLine = true,
-                label = { Text("名称筛选") },
-                modifier = Modifier.weight(1f).testTag("dns-search-name"),
-            )
-            TextButton(
-                enabled = !state.loading,
-                onClick = {
-                    state.scope?.let { onIntent(DnsIntent.Load(it, state.filter.copy(name = name.takeIf(String::isNotBlank)))) }
-                },
-                modifier = Modifier.testTag("dns-search-apply"),
+        if (detail == null) DnsTaskSummary(task, onIntent, Modifier.fillMaxWidth().padding(horizontal = 20.dp))
+        if (readable && state.rows.isEmpty() && !state.loading && state.error == null) {
+            Text(if (state.filter != DnsFilter()) "没有匹配的 DNS 记录" else "暂无 DNS 记录",
+                Modifier.padding(20.dp), style = MaterialTheme.typography.bodyMedium)
+        }
+    }
+    if (!full || !readable) {
+        LazyColumn(Modifier.fillMaxSize().testTag("dns-record-list"), state = list,
+            contentPadding = PaddingValues(bottom = 24.dp)) {
+            item("zone") {
+                Column {
+                    Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)) {
+                        header()
+                        if (readable) {
+                            state.rows.take(5).forEach { row ->
+                                val expanded = detail?.id == row.id
+                                DnsCompactRecord(row, state.zoneName.orEmpty(), expanded = expanded) {
+                                    if (expanded) close() else open(row.id)
+                                }
+                                if (detail != null && expanded) {
+                                    DnsRecordDetails(state, detail, writable && state.detail?.id == detail.id,
+                                        task, onIntent, close, inline = true)
+                                }
+                            }
+                            FlowRow(Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween) {
+                                if (writable) TextButton(
+                                    onClick = { onIntent(DnsIntent.BeginCreate()) },
+                                    modifier = Modifier.testTag("dns-add-record"),
+                                ) { Text("＋ 添加记录") }
+                                TextButton(onClick = ::showFullList, modifier = Modifier.testTag("dns-view-all")) {
+                                    Text("查看全部记录 ›")
+                                }
+                            }
+                        } else if (!state.loading) {
+                            Column(Modifier.padding(horizontal = 20.dp)) {
+                                Text(if (state.readPermissionDenied) "当前账号没有 DNS 读取权限" else "无法核实此域名的 DNS 记录")
+                                TextButton(onClick = { state.scope?.let { onIntent(DnsIntent.Load(it)) } }) { Text("重新加载 DNS") }
+                            }
+                        }
+                    }
+                    sections?.navigation?.invoke()
+                }
+            }
+            if (sections != null) item("registration") { sections.registration() }
+        }
+    } else {
+        Column(Modifier.fillMaxSize()) {
+            header()
+            if (search) Row(
+                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text("搜索")
+                OutlinedTextField(
+                    name,
+                    { name = it },
+                    singleLine = true,
+                    label = { Text("名称筛选") },
+                    modifier = Modifier.weight(1f).testTag("dns-search-name"),
+                )
+                TextButton(
+                    enabled = !state.loading,
+                    onClick = {
+                        state.scope?.let { onIntent(DnsIntent.Load(it, state.filter.copy(name = name.takeIf(String::isNotBlank)))) }
+                    },
+                    modifier = Modifier.testTag("dns-search-apply"),
+                ) {
+                    Text("搜索")
+                }
             }
-        }
-        if (state.filter != DnsFilter()) Row(
-            Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text("筛选已启用", Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
-            TextButton(
-                enabled = !state.loading,
-                onClick = { name = ""; state.scope?.let { onIntent(DnsIntent.Load(it)) } },
-                modifier = Modifier.testTag("dns-filter-clear"),
+            if (state.filter != DnsFilter()) Row(
+                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("清除筛选")
+                Text("筛选已启用", Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
+                TextButton(
+                    enabled = !state.loading,
+                    onClick = { name = ""; state.scope?.let { onIntent(DnsIntent.Load(it)) } },
+                    modifier = Modifier.testTag("dns-filter-clear"),
+                ) {
+                    Text("清除筛选")
+                }
             }
-        }
-        if (detail == null) DnsTaskSummary(task, onIntent, Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp))
-        if (state.loading) LinearProgressIndicator(Modifier.fillMaxWidth().testTag("dns-list-loading"))
-        key(state.scope) {
             LazyColumn(Modifier.fillMaxSize().testTag("dns-record-list"), contentPadding = PaddingValues(bottom = 24.dp)) {
                 items(state.rows, key = { it.id }) { row ->
                     DnsCompactRecord(row, state.zoneName.orEmpty(), onOpen = { open(row.id) })
-                }
-                if (state.rows.isEmpty() && !state.loading) item {
-                    Box(Modifier.padding(horizontal = 20.dp, vertical = 12.dp)) {
-                        EmptyState(
-                            title = if (state.filter != DnsFilter()) "没有匹配的 DNS 记录" else "暂无 DNS 记录",
-                            subtitle = "当前筛选下没有 DNS 记录。",
-                        )
-                    }
                 }
                 if (state.next != null) item {
                     Row(
@@ -138,6 +203,7 @@ internal fun DnsRecordsBody(
             }
         }
     }
+    if (!readable) return
     if (more) ModalBottomSheet(
         onDismissRequest = { more = false },
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -151,8 +217,7 @@ internal fun DnsRecordsBody(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text("DNS 操作", style = MaterialTheme.typography.titleMedium)
-            Button(
-                enabled = writable,
+            if (writable) Button(
                 onClick = { more = false; onIntent(DnsIntent.BeginCreate()) },
                 modifier = Modifier.fillMaxWidth().testTag("dns-create"),
             ) {
@@ -169,7 +234,7 @@ internal fun DnsRecordsBody(
                 ) {
                     Text("筛选记录")
                 }
-                if (onBatch != null) {
+                if (onBatch != null && !state.fromCache && state.error == null) {
                     Spacer(Modifier.width(8.dp))
                     TextButton(
                         onClick = { more = false; onBatch() },
@@ -199,8 +264,8 @@ internal fun DnsRecordsBody(
             ReadStatus(state.observedAtMs, state.fromCache, state.loading)
         }
     }
-    if (filters) DnsFilterDialog(state, onIntent, onDismiss = { filters = false })
-    if (detail != null) ModalBottomSheet(
+    if (filters) DnsFilterDialog(state, { showFullList(); onIntent(it) }, onDismiss = { filters = false })
+    if (detail != null && full) ModalBottomSheet(
         onDismissRequest = close,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
     ) {
@@ -209,128 +274,42 @@ internal fun DnsRecordsBody(
 }
 
 @Composable
-private fun DnsCompactRecord(row: DnsRecordView, zoneName: String, onOpen: () -> Unit) {
+private fun DnsCompactRecord(row: DnsRecordView, zoneName: String, expanded: Boolean = false, onOpen: () -> Unit) {
     val display = dnsRowPresentation(row, zoneName)
-    val stackedValue = LocalDensity.current.fontScale >= 1.5f
-    val ttlText = when (row.ttl) { null -> ""; 1 -> "自动"; else -> "${row.ttl}s" }
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .clickable(role = Role.Button, onClick = onOpen)
+    val large = LocalDensity.current.fontScale >= 1.5f
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 68.dp)
             .testTag("dns-record-${row.id}")
+            .clickable(role = Role.Button, onClick = onOpen)
+            .padding(start = 20.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .heightIn(min = 68.dp)
-                .padding(horizontal = 20.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.primaryContainer,
-            ) {
-                Box(
-                    Modifier
-                        .widthIn(min = 36.dp)
-                        .heightIn(min = 36.dp)
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        row.type,
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.primary,
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(row.type, style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.primary)
+                Text(display.name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (!large) ProxyStatus(row, display.status)
             }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    display.name,
-                    style = MaterialTheme.typography.titleMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    display.content,
-                    modifier = Modifier.testTag("dns-record-content-${row.id}"),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (stackedValue) {
-                    // 大字号下中间列很窄，水平排会把 “TTL 360s” 拆成两行；改为纵向堆叠保证每一项完整。
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(4.dp),
-                            color = if (row.proxied == true) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-                        ) {
-                            Text(
-                                display.status,
-                                Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (row.proxied == true) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        if (ttlText.isNotEmpty()) {
-                            Text(
-                                "TTL $ttlText",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                }
-            }
-            if (!stackedValue) {
-                Column(
-                    horizontalAlignment = Alignment.End,
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(4.dp),
-                        color = if (row.proxied == true) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-                    ) {
-                        Text(
-                            display.status,
-                            Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (row.proxied == true) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    if (ttlText.isNotEmpty()) {
-                        Text(
-                            "TTL $ttlText",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            }
-            IconButton(
-                onClick = onOpen,
-                modifier = Modifier.size(36.dp).testTag("dns-record-menu-${row.id}"),
-            ) {
-                Icon(
-                    Icons.Outlined.MoreHoriz,
-                    "查看记录及操作",
-                    Modifier.size(18.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+            Text(display.content, Modifier.testTag("dns-record-content-${row.id}"),
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (large) ProxyStatus(row, display.status)
         }
-        HorizontalDivider(
-            modifier = Modifier.padding(start = 20.dp),
-            thickness = 1.dp,
-            color = MaterialTheme.colorScheme.outlineVariant,
-        )
+        IconButton(onClick = onOpen, modifier = Modifier.testTag("dns-record-menu-${row.id}")) {
+            Icon(if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                if (expanded) "收起记录" else "查看记录及操作", Modifier.size(18.dp))
+        }
     }
+    HorizontalDivider(Modifier.padding(start = 20.dp), color = MaterialTheme.colorScheme.outlineVariant)
+}
+
+@Composable
+private fun ProxyStatus(row: DnsRecordView, status: String) {
+    Text(if (row.type in setOf("MX", "TXT")) "仅 DNS" else status,
+        style = MaterialTheme.typography.labelMedium,
+        color = if (row.proxied == true) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 @Composable
@@ -341,15 +320,16 @@ private fun DnsRecordDetails(
     task: OperationTask?,
     onIntent: (DnsIntent) -> Unit,
     onClose: () -> Unit,
+    inline: Boolean = false,
 ) {
     var rawVisible by remember(state.scope, detail.id) { mutableStateOf(false) }
     val editable = writable && detail.type in DnsSchemas.types && detail.readOnlyReason == null
     Column(
         Modifier
             .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
+            .then(if (inline) Modifier else Modifier.verticalScroll(rememberScrollState()))
             .padding(horizontal = 20.dp)
-            .padding(bottom = 24.dp)
+            .padding(bottom = 12.dp)
             .testTag("dns-record-detail"),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -363,54 +343,20 @@ private fun DnsRecordDetails(
                 Icon(Icons.Outlined.Close, "关闭记录详情")
             }
         }
-        if (state.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
         state.error?.let { Notice(it) }
-        if (state.detail?.id != detail.id || state.fromCache) {
+        if (state.fromCache) {
             Text("本地快照仅供查看；修改前需重新核实。", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        SectionCard {
-            Text("记录信息", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(
-                detail.content ?: "未读取内容或此类型使用结构化字段",
-                modifier = Modifier.testTag("dns-detail-content"),
-                style = MaterialTheme.typography.bodyMedium,
-            )
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("TTL", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(
-                    "TTL：${when (detail.ttl) { null -> "未提供"; 1 -> "自动"; else -> "${detail.ttl} 秒" }}",
-                    modifier = Modifier.testTag("dns-detail-ttl"),
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-            }
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("代理状态", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(
-                    dnsRowPresentation(detail, state.zoneName.orEmpty()).status,
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-            }
-            detail.priority?.let { priority ->
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("优先级", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(
-                        "优先级：$priority",
-                        modifier = Modifier.testTag("dns-detail-priority"),
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(detail.content ?: "此类型使用结构化字段", Modifier.testTag("dns-detail-content"),
+                style = MaterialTheme.typography.bodyMedium)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                Text("TTL：${when (detail.ttl) { null -> "未提供"; 1 -> "自动"; else -> "${detail.ttl} 秒" }}",
+                    Modifier.testTag("dns-detail-ttl"), style = MaterialTheme.typography.bodyMedium)
+                detail.priority?.let {
+                    Text("优先级：$it", Modifier.testTag("dns-detail-priority"), style = MaterialTheme.typography.bodyMedium)
                 }
+                if (!inline) ProxyStatus(detail, dnsRowPresentation(detail, state.zoneName.orEmpty()).status)
             }
             detail.fields["data"]?.let {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -423,46 +369,29 @@ private fun DnsRecordDetails(
             }
             if (detail.unknownFields.isNotEmpty()) {
                 Text(
-                    "保留的未知字段（仅查看）：${detail.unknownFields.sorted().joinToString()}",
+                    "含未知字段，无法完整替换（仅查看）：${detail.unknownFields.sorted().joinToString()}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }
         DnsTaskSummary(task, onIntent)
-        Button(
-            enabled = editable,
-            onClick = { onIntent(DnsIntent.BeginEdit(detail.id, DnsWriteMode.PATCH)) },
-            modifier = Modifier.fillMaxWidth().testTag("dns-detail-patch"),
-        ) {
-            Text("修改记录（PATCH）")
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            TextButton(
-                enabled = editable,
-                onClick = { onIntent(DnsIntent.BeginEdit(detail.id, DnsWriteMode.REPLACE)) },
-                modifier = Modifier.testTag("dns-detail-replace"),
-            ) {
-                Text("完整替换（PUT）")
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (editable) {
+                TextButton(onClick = { onIntent(DnsIntent.BeginEdit(detail.id, DnsWriteMode.PATCH)) },
+                    modifier = Modifier.testTag("dns-detail-patch")) { Text("编辑") }
+                if (detail.unknownFields.isEmpty()) {
+                    TextButton(onClick = { onIntent(DnsIntent.BeginEdit(detail.id, DnsWriteMode.REPLACE)) },
+                        modifier = Modifier.testTag("dns-detail-replace")) { Text("完整替换") }
+                }
+                TextButton(onClick = { onIntent(DnsIntent.BeginDelete(detail.id)) },
+                    modifier = Modifier.testTag("dns-detail-delete")) {
+                    Text("删除记录", color = MaterialTheme.colorScheme.error)
+                }
             }
-            Spacer(Modifier.width(16.dp))
-            TextButton(
-                onClick = { rawVisible = !rawVisible },
-                modifier = Modifier.testTag("dns-raw-toggle"),
-            ) {
+            TextButton(onClick = { rawVisible = !rawVisible }, modifier = Modifier.testTag("dns-raw-toggle")) {
                 Text("供应商元数据（只读）")
             }
-        }
-        TextButton(
-            enabled = editable,
-            onClick = { onIntent(DnsIntent.BeginDelete(detail.id)) },
-            modifier = Modifier.fillMaxWidth().testTag("dns-detail-delete"),
-        ) {
-            Text("删除记录", color = if (editable) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outline)
         }
         if (rawVisible) {
             SectionCard {

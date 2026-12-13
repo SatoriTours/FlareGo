@@ -119,12 +119,7 @@ internal fun PagesWorkspace(
                     PagesSectionHeading("Pages 项目")
                     PagesHairline()
                 }
-                if (state.projects.loading) {
-                    item(key = "dir-loading") {
-                        PagesInlineNotice("正在读取项目…")
-                        PagesHairline()
-                    }
-                }
+
                 state.projects.problem?.let { problem ->
                     item(key = "dir-problem") {
                         PagesInlineError(
@@ -249,12 +244,7 @@ internal fun PagesWorkspace(
                         )
                         PagesHairline()
                     }
-                } else if (state.canonical.loading) {
-                    item(key = "prod-canonical-loading") {
-                        PagesInlineNotice("正在读取当前生产…")
-                        PagesHairline()
-                    }
-                } else {
+                } else if (!state.canonical.loading) {
                     when (state.canonical.value) {
                         PagesProduction.Unconfirmed -> item(key = "prod-canonical-unconfirmed") {
                             PagesInlineStatusRow(
@@ -298,12 +288,7 @@ internal fun PagesWorkspace(
                         PagesHairline()
                     }
                 }
-                if (state.production.loading && historyProduction.isNullOrEmpty() && confirmedCanonical == null) {
-                    item(key = "prod-list-loading") {
-                        PagesInlineNotice("正在读取生产部署记录…")
-                        PagesHairline()
-                    }
-                } else if (rawProduction == null && !state.production.loading && state.production.problem == null) {
+                if (rawProduction == null && !state.production.loading && state.production.problem == null) {
                     item(key = "prod-list-unread") {
                         PagesInlineNotice("尚未读取生产部署记录")
                         PagesHairline()
@@ -335,12 +320,7 @@ internal fun PagesWorkspace(
                     PagesHairline()
                 }
 
-                if (state.production.loading && (!historyProduction.isNullOrEmpty() || confirmedCanonical != null)) {
-                    item(key = "prod-list-loading-more") {
-                        PagesInlineNotice("正在读取生产部署…")
-                        PagesHairline()
-                    }
-                }
+
                 if (state.production.next != null) {
                     item(key = "prod-more") {
                         TextButton(
@@ -369,12 +349,7 @@ internal fun PagesWorkspace(
                     }
                 }
                 val previewRows = state.previews.value
-                if (state.previews.loading && previewRows.isNullOrEmpty()) {
-                    item(key = "preview-loading") {
-                        PagesInlineNotice("正在读取预览部署…")
-                        PagesHairline()
-                    }
-                } else if (previewRows == null && !state.previews.loading && state.previews.problem == null) {
+                if (previewRows == null && !state.previews.loading && state.previews.problem == null) {
                     item(key = "preview-unread") {
                         PagesInlineNotice("尚未读取预览部署")
                         PagesHairline()
@@ -403,12 +378,7 @@ internal fun PagesWorkspace(
                     PagesHairline()
                 }
 
-                if (state.previews.loading && !previewRows.isNullOrEmpty()) {
-                    item(key = "preview-loading-more") {
-                        PagesInlineNotice("正在读取预览部署…")
-                        PagesHairline()
-                    }
-                }
+
                 if (state.previews.next != null) {
                     item(key = "preview-more") {
                         TextButton(

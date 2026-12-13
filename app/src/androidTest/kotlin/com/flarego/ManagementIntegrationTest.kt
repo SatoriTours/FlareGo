@@ -21,6 +21,15 @@ import org.junit.Rule
 import org.junit.Test
 import java.util.concurrent.atomic.AtomicInteger
 
+/** The isolated fixture commits its simulated request synchronously at this boundary. */
+internal fun dnsFixtureTransport(send: (HttpRequest) -> HttpResponse) = object : DispatchGuardedTransport {
+    override suspend fun execute(request: HttpRequest) = send(request)
+    override suspend fun executeAtDispatch(request: HttpRequest, beforeDispatch: () -> Unit): HttpResponse {
+        beforeDispatch()
+        return send(request)
+    }
+}
+
 /** Real VM/runtime/controllers and product adapters, synthetic transport only; no cloud writes. */
 class ManagementIntegrationTest {
     @get:Rule val compose=createComposeRule()
@@ -32,7 +41,7 @@ class ManagementIntegrationTest {
     private fun screenshot(name: String) {
         compose.waitForIdle()
         val instrumentation = InstrumentationRegistry.getInstrumentation()
-        val folder = java.io.File(instrumentation.targetContext.getExternalFilesDir(null), "screenshots").apply { mkdirs() }
+        val folder = domainEvidenceDir() ?: java.io.File(instrumentation.targetContext.getExternalFilesDir(null), "screenshots").apply { mkdirs() }
         instrumentation.uiAutomation.takeScreenshot()?.let { bitmap ->
             java.io.File(folder, "$name.png").outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
             bitmap.recycle()
@@ -48,7 +57,7 @@ class ManagementIntegrationTest {
             val app=InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as Application
             m=FlareGoViewModel(app,transportForToken={
                 assertTrue("demo must not acquire a cloud transport",real)
-                HttpTransport { r ->
+                dnsFixtureTransport { r ->
                     requests+=r
                     when {
                         r.path=="/accounts/$accountId" -> ok("""{"id":"$accountId","name":"Synthetic management fixture"}""")

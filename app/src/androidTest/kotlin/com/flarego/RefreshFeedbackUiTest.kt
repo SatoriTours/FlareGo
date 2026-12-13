@@ -13,6 +13,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.Density
 import androidx.test.platform.app.InstrumentationRegistry
 import com.flarego.core.application.AppController
+import com.flarego.core.application.cache.*
 import com.flarego.core.application.connection.ReadFeature
 import com.flarego.core.application.connection.ReadTarget
 import com.flarego.core.application.connection.TokenConnectionStatus
@@ -42,11 +43,12 @@ class RefreshFeedbackUiTest {
         ReadTarget(ReadFeature.WORKERS), ReadTarget(ReadFeature.R2), ReadTarget(ReadFeature.KV),
         ReadTarget(ReadFeature.D1), ReadTarget(ReadFeature.BILLING),
     )
-    private fun install(dark: Boolean = false, large: Boolean = false, readProfile: Boolean = false) {
+    private fun install(dark: Boolean = false, large: Boolean = false, readProfile: Boolean = false, cache: ReadSnapshotStore? = null) {
         compose.setContent {
             val scope = rememberCoroutineScope()
             val controller = remember {
                 AppController(scope, SessionFactory { DemoSession(it) }, MemoryStore(), listOf(connection),
+                    readCache = cache, nowMs = { SNAPSHOT_FRESH_MS + 1L },
                     // readProfile stands for a legacy OAuth connection: it may request nothing.
                     availableProducts = { if (readProfile) emptySet() else ProductKey.entries.toSet() },
                     productFactory = ProductSessionFactory {
@@ -92,7 +94,7 @@ class RefreshFeedbackUiTest {
     }
     private fun capture(name: String) {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val directory = File(context.getExternalFilesDir(null), "refresh-feedback").also { it.mkdirs() }
+        val directory = domainEvidenceDir() ?: File(context.getExternalFilesDir(null), "refresh-feedback").also { it.mkdirs() }
         val bitmap = compose.onRoot().captureToImage().asAndroidBitmap()
         File(directory, "$name.png").outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
         bitmap.recycle()
@@ -129,6 +131,35 @@ class RefreshFeedbackUiTest {
         compose.onNodeWithTag("toolbar-refresh").assertIsNotEnabled()
         compose.runOnIdle { assertEquals(0, calls.size) }
         capture("unsupported-billing")
+    }
+
+    @Test fun staleStartupSnapshotRefreshesOnlyItsProductAndKeepsTheVisibleCount() {
+        gate = CompletableDeferred()
+        compose.mainClock.autoAdvance = false
+        install(cache = object : ReadSnapshotStore {
+            override suspend fun read(account: AccountScope, key: String) =
+                if (key == "directory-v1/ZONES/default") ReadSnapshot(
+                    """{"total":1,"items":[{"id":"old","name":"cached.example","status":"active"}]}""", 0L)
+                else null
+            override suspend fun write(account: AccountScope, key: String, value: ReadSnapshot, isCurrent: () -> Boolean) = Unit
+            override suspend fun removeConnection(connectionId: String) = Unit
+        })
+        compose.mainClock.advanceTimeBy(160)
+        compose.onNodeWithTag("page-refresh-indicator").assertDoesNotExist()
+        compose.onNodeWithTag("overview-domains").assert(hasText("1+"))
+        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithTag("page-refresh-indicator").assertIsDisplayed()
+        compose.onAllNodes(hasProgressBarRangeInfo(androidx.compose.ui.semantics.ProgressBarRangeInfo.Indeterminate))
+            .assertCountEquals(1)
+        compose.captureDomainEvidence("home-refresh")
+        compose.runOnIdle { assertEquals(listOf(ProductKey.ZONES), calls) }
+        compose.onNodeWithTag("nav-accounts").performClick()
+        compose.mainClock.advanceTimeBy(350)
+        compose.onNodeWithTag("page-refresh-indicator").assertDoesNotExist()
+        gate!!.complete(Unit)
+        compose.mainClock.autoAdvance = true
+        compose.onNodeWithTag("nav-overview").performClick()
+        compose.onNodeWithTag("overview-domains").assert(hasText("1"))
     }
 
     @Test fun overviewMenuReadsAllProductsWithoutPermanentSuccessBanner() {

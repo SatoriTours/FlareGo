@@ -5,7 +5,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -44,6 +43,8 @@ import com.flarego.core.model.*
 import com.flarego.core.ports.*
 import com.flarego.core.updates.UpdateController
 import com.flarego.ui.dns.DnsPage
+import com.flarego.ui.dns.DomainSections
+import com.flarego.ui.registrar.DomainRenewPage
 import com.flarego.ui.zones.ZonePage
 import com.flarego.ui.r2.backWithinWorkspace
 import com.flarego.ui.kv.backWithinWorkspace
@@ -111,7 +112,8 @@ fun FlareGoApp(
         (workerRelease.worker.name.length > 24 || LocalDensity.current.fontScale >= 1.5f)
     val managementDns = management?.dns?.state?.collectAsState()?.value
     var dnsBatchOpen by remember(account, state.page, state.domain?.id) { mutableStateOf(false) }
-    var discardEdit by remember { mutableStateOf(false) }
+    var dnsFullList by rememberSaveable(account, state.page, state.domain?.id) { mutableStateOf(false) }
+    var discardEdit by remember(account, state.page, state.domain?.id) { mutableStateOf(false) }
     val managementZones = management?.zones?.state?.collectAsState()?.value
     // A late publisher from another account or an older Zone must not expose its content, edits or error.
     val matchedDnsDomain = state.domain?.takeIf { domain ->
@@ -238,7 +240,7 @@ fun FlareGoApp(
     var renewDomainName by rememberSaveable(account?.connectionId, account?.accountId) { mutableStateOf<String?>(null) }
     LaunchedEffect(registrar, account) { registrar?.bind(account) }
     LaunchedEffect(registrar, account, state.page) {
-        if (account != null && state.page == Page.DOMAINS) {
+        if (account != null && state.page in setOf(Page.DOMAINS, Page.DNS)) {
             registrar?.bind(account)
             registrar?.onIntent(RegistrarIntent.LoadOwned)
         }
@@ -309,6 +311,9 @@ fun FlareGoApp(
     val nestedResource = pagesState?.project != null || (r2Selected && createTarget == ResourceKind.R2) || r2Object != null || bucketRequested != null || r2Config?.open == true || r2C?.open == true ||
         r2State?.preview != null || r2State?.buckets?.pendingDeleteName != null || r2State?.buckets?.editingBucketName != null ||
         kvState?.namespace != null || kvState?.editor != null || d1State?.database != null || d1State?.editor != null
+    val focusRegistration = rememberSaveable(account, state.page, state.domain?.id) {
+        state.page == Page.DNS && matchedDnsDomain?.name?.equals(renewDomainName, ignoreCase = true) == true
+    }
     val renewOpen = state.page == Page.DOMAINS && renewDomainName != null && managementZone == null && !zoneEditing
     LaunchedEffect(state.page, managementZone, zoneEditing) {
         if (state.page != Page.DOMAINS || managementZone != null || zoneEditing) {
@@ -316,6 +321,13 @@ fun FlareGoApp(
         }
         if (state.page == Page.DNS && registrar?.state?.value?.selectedName != null) {
             registrar.onIntent(RegistrarIntent.Dismiss)
+        }
+    }
+    DisposableEffect(renewOpen, account) {
+        val lookup = renewDomainName
+        onDispose {
+            if (renewOpen && registrar != null && registrar.state.value.scope == account &&
+                registrar.state.value.selectedName == lookup) registrar.onIntent(RegistrarIntent.Dismiss)
         }
     }
     val detail = state.page in setOf(Page.DNS, Page.BUY, Page.RESOURCE, Page.JOBS) || managementZone != null || zoneEditing || nestedResource || renewOpen
@@ -327,15 +339,37 @@ fun FlareGoApp(
         else -> state.loading
     }
     val domainsRegistrarLoading = registrarState?.loadingOwned == true
-    val domainsRefreshing = domainsRoot && (domainsZonesLoading || domainsRegistrarLoading)
-    var showDomainsRefreshSpinner by remember(account) { mutableStateOf(false) }
-    LaunchedEffect(domainsRefreshing, account) {
-        if (domainsRefreshing) {
-            delay(250L)
-            showDomainsRefreshSpinner = true
-        } else {
-            showDomainsRefreshSpinner = false
-        }
+    val visibleDns = managementDns?.takeIf { managementZone != null && it.scope == managementZone.ref && zoneTab == ZoneManagementTab.DNS }
+    val dnsEditing = visibleDns?.mode != null && activeModule == null && !zoneEditing
+    val pageLoading = when {
+        activeModule != null && panelPorts != null -> panelPorts.isReading(activeModule, actualPanelContext, panelLease)
+        dnsBatchOpen && visibleDns != null -> management?.batch?.state?.collectAsState()?.value
+            ?.let { it.scope == visibleDns.scope && it.loading } == true
+        state.page == Page.OVERVIEW -> if (state.productLoading)
+            state.products.any { (key, read) -> key in state.supportedProducts && read.loading } else state.loading
+        domainsRoot -> domainsZonesLoading || domainsRegistrarLoading
+        renewOpen -> domainsRegistrarLoading || registrarState?.busy == true
+        state.page == Page.DOMAINS || state.page == Page.DNS -> if (management != null)
+            zonePageState.loading || visibleDns?.loading == true ||
+                (zoneTab == ZoneManagementTab.DNS && !dnsFullList && !dnsBatchOpen && domainsRegistrarLoading)
+            else state.dnsLoading
+        state.page == Page.BUY -> registrarState?.searching == true
+        state.page == Page.BILLING -> state.loading
+        pagesActive -> pagesState?.let {
+            if (it.project == null) it.projects.loading
+            else it.canonical.loading || it.production.loading || it.previews.loading
+        } == true
+        r2C?.open == true -> r2C.loading
+        r2Config?.open == true -> r2Config.loading
+        r2Object != null -> r2Object.loading || r2Object.refreshing
+        r2State != null -> r2State.buckets.loading || r2State.buckets.refreshing || bucketRequested != null
+        kvState != null -> kvState.loading
+        d1State != null -> d1State.loading
+        state.page == Page.RESOURCES -> if (state.productLoading) state.products[state.resourceKind.product()]?.loading == true else state.loading
+        workerRelease != null -> if (workerRelease.tab == com.flarego.core.application.workers.WorkerTab.DEPLOYMENTS)
+            workerRelease.deployments.loading || workerRelease.deployment.loading
+            else workerRelease.versions.loading || workerRelease.version.loading
+        else -> false
     }
     LaunchedEffect(domainsRoot) {
         if (!domainsRoot) domainAddMenu = false
@@ -359,6 +393,7 @@ fun FlareGoApp(
         focusManager.clearFocus()
     }
     fun navigateBack() {
+        if (visibleDns?.submitting == true) return
         keyboard?.hide()
         focusManager.clearFocus()
         if (pagesActive && pagesController?.back() == true) return
@@ -379,14 +414,17 @@ fun FlareGoApp(
             management?.batch?.onIntent(DnsBatchIntent.Cancel)
             dnsBatchOpen = false
         }
-        else if (managementDns != null && managementDns.scope?.account == account && managementDns.scope == managementZone?.ref &&
-            (state.page == Page.DNS || zoneTab == ZoneManagementTab.DNS) && management != null &&
-            (managementDns.preparedChange != null || managementDns.mode != null || managementDns.detail != null)) {
+        else if (visibleDns != null &&
+            (visibleDns.preparedChange != null || visibleDns.mode != null || visibleDns.detail != null)) {
             when {
-                managementDns.preparedChange != null -> management.dns.onIntent(DnsIntent.BackToDraft)
-                managementDns.mode != null -> discardEdit = true
+                visibleDns.preparedChange != null -> management.dns.onIntent(DnsIntent.BackToDraft)
+                visibleDns.mode != null -> discardEdit = true
                 else -> management.dns.onIntent(DnsIntent.CloseDetail)
             }
+        }
+        else if (visibleDns != null && (dnsFullList || visibleDns.filter != DnsFilter())) {
+            dnsFullList = false
+            if (visibleDns.filter != DnsFilter()) visibleDns.scope?.let { management.dns.onIntent(DnsIntent.Load(it)) }
         }
         else if (zoneEditing && management != null) {
             if (!zonePageState.loading) {
@@ -394,7 +432,9 @@ fun FlareGoApp(
                 else discardEdit = true
             }
         }
+        else if (state.page == Page.DNS && zoneTab != ZoneManagementTab.DNS) zoneTab = ZoneManagementTab.DNS
         else if (renewOpen) {
+            safeRegistrarIntent(RegistrarIntent.Dismiss)
             renewDomainName = null
         }
         else if (state.page == Page.DOMAINS && managementZone != null && account != null && management != null) {
@@ -430,7 +470,8 @@ fun FlareGoApp(
     } else null
 
     FlareGoTheme {
-        if(discardEdit) AlertDialog(
+        if (visibleDns?.submitting == true) LaunchedEffect(Unit) { discardEdit = false }
+        if (discardEdit && visibleDns?.submitting != true) AlertDialog(
             onDismissRequest = { discardEdit = false },
             title = { Text("放弃未保存的修改？") },
             text = { Text("返回后将丢弃当前草稿，已保存的云端数据不会改变。") },
@@ -443,6 +484,7 @@ fun FlareGoApp(
         )
         ModalNavigationDrawer(
             drawerState = drawer,
+            gesturesEnabled = !dnsEditing,
             drawerContent = {
                 ModalDrawerSheet(
                     modifier = Modifier.width(304.dp),
@@ -546,46 +588,21 @@ fun FlareGoApp(
                 },
                 contentColor = MaterialTheme.colorScheme.onBackground,
                 snackbarHost = { SnackbarHost(feedback) },
-                topBar = {
+                topBar = topBar@{
+                    if (dnsEditing) return@topBar
                     val jobsToolbar = state.page == Page.JOBS
                     val accountsRoot = state.page == Page.ACCOUNTS && !detail
-                    val stackIdentity = (designRoot || jobsToolbar || pagesProjectDetail || accountsRoot) && LocalDensity.current.fontScale >= 1.5f
                     val identity: @Composable () -> Unit = {
-                        val canSwitch = state.connections.size > 1
-                        val accentIdentity = canSwitch && state.page == Page.OVERVIEW
-                        val identityColor = if (accentIdentity) homeAccentContentColor() else MaterialTheme.colorScheme.onSurfaceVariant
-                        if (canSwitch || (state.selected != null && state.page != Page.ACCOUNTS)) Surface(
-                            shape = CircleShape,
-                            color = if (accentIdentity) homeAccentColor() else MaterialTheme.colorScheme.surfaceVariant,
-                            modifier = Modifier
-                                .heightIn(min = if (canSwitch) 48.dp else 32.dp)
-                                .then(if (canSwitch) Modifier.semantics { contentDescription = "切换云账号" }
-                                    .clickable { keyboard?.hide(); scope.launch { drawer.open() } } else Modifier),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Icon(
-                                    Icons.Default.Cloud,
-                                    null,
-                                    modifier = Modifier.size(14.dp),
-                                    tint = identityColor,
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    state.selected?.name ?: "云账号",
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = identityColor,
-                                    modifier = Modifier.widthIn(max = if (stackIdentity) 200.dp else 104.dp),
-                                )
-                                if (canSwitch) {
-                                    Spacer(Modifier.width(2.dp))
-                                    Icon(Icons.Default.ExpandMore, null, Modifier.size(14.dp), tint = identityColor)
-                                }
-                            }
+                        if (state.connections.size > 1) IconButton(
+                            onClick = { keyboard?.hide(); scope.launch { drawer.open() } },
+                            modifier = Modifier.size(48.dp),
+                        ) { Icon(Icons.Default.Cloud, "切换云账号", Modifier.size(22.dp)) }
+                    }
+                    val indicator: @Composable () -> Unit = {
+                        key(account, searchKey, state.domain?.id, zoneTab, pagesState?.project, r2Object?.bucket,
+                            r2Object?.prefix, kvState?.namespace, d1State?.database, workerRelease?.tab,
+                            renewOpen, activeModule, dnsFullList, dnsBatchOpen) {
+                            TitleRefreshIndicator(pageLoading, domainsRoot)
                         }
                     }
                     Column(
@@ -595,14 +612,8 @@ fun FlareGoApp(
                                 accountsRoot -> accountsBackground()
                                 else -> MaterialTheme.colorScheme.background
                             }
-                        ).statusBarsPadding()
+                        ).statusBarsPadding().testTag("page-title-bar")
                     ) {
-                        if (stackIdentity) {
-                            Box(Modifier.fillMaxWidth().padding(start = 20.dp, end = 16.dp, top = 6.dp),
-                                contentAlignment = Alignment.CenterEnd) {
-                                identity()
-                            }
-                        }
                         if (pagesProjectDetail) {
                             Row(
                                 Modifier.fillMaxWidth()
@@ -633,7 +644,7 @@ fun FlareGoApp(
                                     )
                                 }
                                 Spacer(Modifier.weight(1f))
-                                if (!stackIdentity) identity()
+                                identity()
                                 if (updateState?.available != null)
                                     IconButton(
                                         onClick = { controller.navigate(Page.ACCOUNTS) },
@@ -670,13 +681,14 @@ fun FlareGoApp(
                                 val largeTitle = LocalDensity.current.fontScale >= 1.5f
                                 Text(
                                     pagesState?.project.orEmpty(),
-                                    modifier = Modifier.weight(1f).testTag("pages-project-title"),
+                                    modifier = Modifier.weight(1f, fill = false).testTag("pages-project-title"),
                                     style = (if (largeTitle) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.headlineLarge)
                                         .copy(fontWeight = FontWeight.Bold),
                                     color = com.flarego.ui.pages.pagesInkColor(),
                                     maxLines = if (largeTitle) Int.MAX_VALUE else 2,
                                     overflow = TextOverflow.Ellipsis,
                                 )
+                                indicator()
                             }
                         } else Row(
                             Modifier.fillMaxWidth()
@@ -691,66 +703,39 @@ fun FlareGoApp(
                                 ) {
                                     Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", modifier = Modifier.size(20.dp))
                                 }
-                            if (domainsRoot) {
-                                Row(
-                                    modifier = Modifier.weight(1f).padding(start = 20.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        state.page.title,
-                                        modifier = Modifier.weight(1f, fill = false).testTag("directory-page-title"),
-                                        style = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.Bold),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Spacer(Modifier.width(6.dp))
-                                    Box(
-                                        modifier = Modifier.size(16.dp).testTag("domains-refresh-slot"),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        if (showDomainsRefreshSpinner) {
-                                            CircularProgressIndicator(
-                                                modifier = Modifier
-                                                    .size(16.dp)
-                                                    .testTag("domains-refresh-indicator")
-                                                    .semantics { contentDescription = "正在刷新域名" },
-                                                strokeWidth = 1.8.dp,
-                                                color = MaterialTheme.colorScheme.primary,
-                                                trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.22f),
-                                            )
+                            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    when (state.page) {
+                                        Page.DNS -> state.domain?.name ?: state.page.title
+                                        Page.DOMAINS -> when {
+                                            renewOpen -> renewDomainName.orEmpty()
+                                            managementZone != null -> managementZone.name
+                                            else -> state.page.title
                                         }
-                                    }
-                                }
-                            } else Text(
-                                when (state.page) {
-                                    Page.DNS -> state.domain?.name ?: state.page.title
-                                    Page.DOMAINS -> when {
-                                        renewOpen -> "续费域名"
-                                        managementZone != null -> managementZone.name
+                                        Page.BUY -> "搜索与购买"
+                                        Page.RESOURCE -> workerRelease?.toolbarTitle(compactWorkerName) ?: state.resource?.name ?: state.page.title
+                                        Page.RESOURCES -> pagesState?.project ?: r2Object?.bucket ?: bucketRequested ?: kvState?.namespace?.title ?: d1State?.database?.name ?: "资源"
+                                        Page.BILLING -> "账单"
+                                        Page.ACCOUNTS -> "账号"
                                         else -> state.page.title
-                                    }
-                                    Page.BUY -> "搜索与购买"
-                                    Page.RESOURCE -> workerRelease?.toolbarTitle(compactWorkerName) ?: state.resource?.name ?: state.page.title
-                                    Page.RESOURCES -> pagesState?.project ?: r2Object?.bucket ?: bucketRequested ?: kvState?.namespace?.title ?: d1State?.database?.name ?: "资源"
-                                    Page.BILLING -> "账单"
-                                    Page.ACCOUNTS -> "账号"
-                                    else -> state.page.title
-                                },
-                                modifier = Modifier.weight(1f).padding(start = if (detail) 0.dp else 20.dp)
-                                    .then(when {
-                                        managementZone != null -> Modifier.testTag("zone-detail-name")
-                                        designRoot -> Modifier.testTag("directory-page-title")
-                                        else -> Modifier
-                                    }),
-                                style = when {
-                                    detail -> MaterialTheme.typography.titleMedium
-                                    state.page == Page.OVERVIEW || designRoot || accountsRoot -> MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.Bold)
-                                    else -> MaterialTheme.typography.headlineSmall
-                                },
-                                maxLines = if (workerRelease != null || jobsToolbar) Int.MAX_VALUE else if (pagesState?.project != null) 2 else 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            if (!stackIdentity) identity()
+                                    },
+                                    modifier = Modifier.weight(1f, fill = false).padding(start = if (detail) 0.dp else 20.dp)
+                                        .then(when {
+                                            managementZone != null || renewOpen -> Modifier.testTag("zone-detail-name")
+                                            designRoot -> Modifier.width(IntrinsicSize.Max).testTag("directory-page-title")
+                                            else -> Modifier
+                                        }),
+                                    style = when {
+                                        detail -> MaterialTheme.typography.titleMedium
+                                        state.page == Page.OVERVIEW || designRoot || accountsRoot -> MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.Bold)
+                                        else -> MaterialTheme.typography.headlineSmall
+                                    },
+                                    maxLines = if (workerRelease != null || jobsToolbar) Int.MAX_VALUE else if (pagesState?.project != null) 2 else 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                indicator()
+                            }
+                            identity()
                             if (searchEnabled)
                                 IconButton(
                                     onClick = {
@@ -848,11 +833,17 @@ fun FlareGoApp(
                                 Page.DNS ->
                                     IconButton(
                                         onClick = {
-                                            if (management != null) managementZone?.let { management.zones.onIntent(ZoneIntent.Open(it.ref)) }
+                                            if (management != null) managementZone?.let { zone ->
+                                                management.zones.onIntent(ZoneIntent.Open(zone.ref))
+                                                if (zoneTab == ZoneManagementTab.DNS) {
+                                                    management.dns.onIntent(DnsIntent.Load(zone.ref, visibleDns?.filter ?: DnsFilter()))
+                                                    safeRegistrarIntent(RegistrarIntent.LoadOwned)
+                                                }
+                                            }
                                             else state.domain?.let { dialog = DialogState.Edit(it, null) }
                                         }, modifier = Modifier.size(44.dp)
                                     ) {
-                                        Icon(Icons.Default.Add, if (management != null) "刷新 Zone 详情" else "新增 DNS 记录", modifier = Modifier.size(20.dp))
+                                        Icon(if (management != null) Icons.Default.Refresh else Icons.Default.Add, if (management != null) "刷新 Zone 详情" else "新增 DNS 记录", modifier = Modifier.size(20.dp))
                                     }
                                 Page.OVERVIEW -> Box(Modifier.padding(start = 8.dp)) {
                                     FilledIconButton(onClick = { homeMenu = true }, modifier = Modifier.size(48.dp),
@@ -904,10 +895,7 @@ fun FlareGoApp(
                                 Page.BUY -> Unit
                                 else ->
                                     IconButton(onClick = { controller.refresh() }, enabled = !state.loading && (state.page != Page.BILLING || ProductKey.BILLING in state.supportedProducts), modifier = Modifier.size(44.dp).testTag("toolbar-refresh")) {
-                                        if (state.loading) CircularProgressIndicator(
-                                            modifier = Modifier.size(20.dp).semantics { contentDescription = "正在刷新" },
-                                            strokeWidth = 2.dp,
-                                        ) else Icon(
+                                        Icon(
                                             Icons.Default.Refresh,
                                             "刷新",
                                             modifier = Modifier.size(20.dp),
@@ -939,19 +927,13 @@ fun FlareGoApp(
                             Page.BILLING -> state.products[ProductKey.BILLING]?.fromCache == true
                             else -> false
                         }
-                        val isCurrentPageLoading = when (state.page) {
-                            Page.DOMAINS -> if (management != null) zonePageState.loading else state.products[ProductKey.ZONES]?.loading == true
-                            Page.RESOURCES -> state.products[state.resourceKind.product()]?.loading == true
-                            Page.BILLING -> state.products[ProductKey.BILLING]?.loading == true
-                            else -> state.loading
-                        }
                         if (!detail && state.selected != null &&
                             state.page in setOf(Page.DOMAINS, Page.RESOURCES, Page.BILLING) &&
                             !(state.page == Page.RESOURCES && (r2State != null || kvState != null || d1State != null || pagesActive))) {
                             ReadStatus(
                                 currentObservedAtMs,
                                 isCurrentFromCache,
-                                loading = if (domainsRoot) false else isCurrentPageLoading,
+                                loading = false,
                             )
                         }
                         if (searchOpen && searchEnabled)
@@ -994,12 +976,11 @@ fun FlareGoApp(
                                     }
                                 },
                             )
-                        if (state.loading && activeModule==null && !domainsRoot) LinearProgressIndicator(Modifier.fillMaxWidth())
                         if (!accountsRoot) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     }
                 },
                 bottomBar = {
-                    AppNavigation(navPage) { page ->
+                    if (!dnsEditing) AppNavigation(navPage) { page ->
                         keyboard?.hide()
                         clearPanel()
                         renewDomainName = null
@@ -1025,7 +1006,7 @@ fun FlareGoApp(
                         Page.RESOURCES -> state.resourceKind.product()
                         else -> null
                     }
-                    if (activeModule == null && productOnPage != null && openUpgrade != null &&
+                    if (!dnsEditing && activeModule == null && productOnPage != null && openUpgrade != null &&
                         (state.products[productOnPage]?.error?.code == CloudFailureCode.PERMISSION_REQUIRED ||
                             productOnPage == ProductKey.ZONES && zonePageState.readPermissionDenied)
                     ) {
@@ -1035,7 +1016,8 @@ fun FlareGoApp(
                         }
                     }
                     Box(Modifier.weight(1f)) {
-                        val pageKey=listOf(state.selected?.id.orEmpty(),state.selected?.accountId.orEmpty(),state.page.name).joinToString { "${it.length}:$it" }
+                        val pageKey=listOf(state.selected?.id.orEmpty(),state.selected?.accountId.orEmpty(),state.page.name,
+                            state.domain?.id.takeIf { state.page == Page.DNS }.orEmpty(), focusRegistration.toString()).joinToString { "${it.length}:$it" }
                         pageStates.SaveableStateProvider(pageKey) {
                         if (state.selected == null && state.page !in setOf(Page.ACCOUNTS, Page.JOBS)) {
                             ServiceSetupScreen(openConnection)
@@ -1065,8 +1047,9 @@ fun FlareGoApp(
                                     },
                                 )
                             Page.DOMAINS -> if (renewOpen && registrar != null) {
-                                com.flarego.ui.registrar.DomainRenewPage(
+                                DomainRenewPage(
                                     domainName = renewDomainName!!,
+                                    onBrowserOpened = registrar::renewalOpened,
                                     state = rawRegistrarState ?: RegistrarSearch(),
                                     onIntent = safeRegistrarIntent,
                                     onOpenConsole = { openConsole(Page.BUY) },
@@ -1084,7 +1067,18 @@ fun FlareGoApp(
                                         state = registrarState,
                                         query = searchQuery,
                                         onOpenSearch = openRegistrar,
-                                        onOpenRenew = { renewDomainName = it },
+                                        onOpenRenew = { name ->
+                                            renewDomainName = name
+                                            if (management != null && account != null) {
+                                                val match = zonePageState.zones.singleOrNull {
+                                                    it.ref.account == account && it.name.equals(name, ignoreCase = true)
+                                                }
+                                                // A partial/cached Zone list cannot prove a domain is unhosted.
+                                                if (match != null && !zonePageState.fromCache && zonePageState.error == null) {
+                                                    controller.openManagedZone(match.ref, zonePageState)
+                                                } else safeRegistrarIntent(RegistrarIntent.OpenDns(name))
+                                            }
+                                        },
                                         onIntent = safeRegistrarIntent,
                                         expectedScope = account,
                                     )
@@ -1102,7 +1096,7 @@ fun FlareGoApp(
                                             DnsPage(dnsState,management.dns::onIntent,batch=management.batch,
                                                 managementActions=if(panelPorts!=null) ({ PanelEntries(listOf(ManagementPanelModule.FILES,ManagementPanelModule.SCAN,ManagementPanelModule.DNS_SETTINGS),panelPorts,actualPanelContext!=null,openPanel) }) else null,
                                                 externalBatchOpen = dnsBatchOpen, onBatchOpen = { dnsBatchOpen = it })
-                                        } else Text("正在加载当前 Zone 的 DNS…",Modifier.padding(16.dp))
+                                        }
                                     }
                                     val onZoneIntent: (ZoneIntent) -> Unit = { intent ->
                                         if (intent is ZoneIntent.Open) controller.openManagedZone(intent.scope, zonePageState)
@@ -1135,7 +1129,6 @@ fun FlareGoApp(
                                                 state.products[ProductKey.ZONES],
                                                 controller::refresh,
                                                 { controller.loadMore(ProductKey.ZONES) },
-                                                showLoadingBar = false,
                                             )
                                         }) else null,
                                     )
@@ -1171,37 +1164,80 @@ fun FlareGoApp(
                                     account?.let { ZoneScope(it, domain.id) }
                                 }
                                 val error = zonePageState.error
-                                Column(Modifier.fillMaxWidth().padding(20.dp)) {
-                                    if (zonePageState.loading || error == null) {
-                                        Text("正在读取域名与 DNS…", Modifier.testTag("dns-zone-loading"))
-                                    } else {
+                                if (!zonePageState.loading && error != null) {
+                                    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp)) {
                                         Notice(error)
                                         if (target != null) TextButton(onClick = { management.zones.onIntent(ZoneIntent.Open(target)) }) {
                                             Text("重试")
+                                        }
+                                        if (registrar != null && registrarState != null && matchedDnsDomain != null) {
+                                            DomainRenewPage(matchedDnsDomain.name, registrarState, safeRegistrarIntent,
+                                                { openConsole(Page.BUY) }, demo = state.selected?.demo == true,
+                                                expectedScope = account, embedded = true, onBrowserOpened = registrar::renewalOpened)
                                         }
                                     }
                                 }
                             } else if (management != null) {
                                 val openPanel: (ManagementPanelModule) -> Unit = { openManagementPanel(it) }
-                                val dnsContent:@Composable (ZoneDetails)->Unit = { zone ->
-                                    val dnsState by management.dns.state.collectAsState()
-                                    LaunchedEffect(management,zone.ref) { management.dns.onIntent(DnsIntent.Ensure(zone.ref)) }
-                                    if(dnsState.scope==zone.ref && zone.ref.account==account) Column {
-                                        if (dnsState.readPermissionDenied && openUpgrade != null) {
+                                val zone = managementZone ?: return@SaveableStateProvider
+                                if (zoneTab == ZoneManagementTab.DNS && !zoneEditing) {
+                                    LaunchedEffect(management, zone.ref) { management.dns.onIntent(DnsIntent.Ensure(zone.ref)) }
+                                    val dns = visibleDns ?: DnsPageState(scope = zone.ref, loading = true)
+                                    Column {
+                                        if (dns.readPermissionDenied && openUpgrade != null) {
                                             TextButton(onClick = { openUpgrade(setOf(ReadTarget(ReadFeature.DNS, zone.ref.zoneId))) },
                                                 Modifier.testTag("dns-permission-upgrade")) { Text("申请补充 DNS 读取权限") }
                                         }
-                                        DnsPage(dnsState,management.dns::onIntent,batch=management.batch,
-                                            managementActions=if(panelPorts!=null) ({ PanelEntries(listOf(ManagementPanelModule.FILES,ManagementPanelModule.SCAN,ManagementPanelModule.DNS_SETTINGS),panelPorts,actualPanelContext!=null,openPanel) }) else null,
-                                            externalBatchOpen = dnsBatchOpen, onBatchOpen = { dnsBatchOpen = it })
-                                    } else Text("正在加载当前 Zone 的 DNS…",Modifier.padding(16.dp))
-                                }
-                                if(panelPorts==null) ZonePage(zonePageState,management.zones::onIntent,
-                                    Modifier.consumeWindowInsets(padding),searchQuery,dnsContent, initialDns = true)
-                                else ZonePage(zonePageState,management.zones::onIntent,ZoneManagementSlots(
-                                    settings={ Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) { PanelEntries(listOf(ManagementPanelModule.ZONE_SETTINGS),panelPorts,actualPanelContext!=null,openPanel) } },
+                                        zonePageState.error?.let { message ->
+                                            Notice(message, { management.zones.onIntent(ZoneIntent.Open(zone.ref)) })
+                                        }
+                                        val verified = dns.zoneName == null || dns.zoneName.equals(zone.name, ignoreCase = true)
+                                        if (!verified) {
+                                            Notice("域名与 DNS 所属区域不一致，已停止展示。", { management.dns.onIntent(DnsIntent.Load(zone.ref)) })
+                                        } else DnsPage(
+                                            dns, management.dns::onIntent, batch = management.batch,
+                                            hostVerified = !zonePageState.loading && zonePageState.error == null,
+                                            managementActions = if (panelPorts != null) ({
+                                                PanelEntries(listOf(ManagementPanelModule.FILES, ManagementPanelModule.SCAN,
+                                                    ManagementPanelModule.DNS_SETTINGS), panelPorts, actualPanelContext != null, openPanel)
+                                            }) else null,
+                                            externalBatchOpen = dnsBatchOpen, onBatchOpen = { dnsBatchOpen = it },
+                                            onCloseEditor = ::navigateBack,
+                                            sections = DomainSections(
+                                                focusRegistration = focusRegistration,
+                                                full = dnsFullList, onFullChange = { dnsFullList = it },
+                                                navigation = {
+                                                    DirectoryGroup(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                                                        CompactListRow("站点概况", Modifier.testTag("zone-tab-details"),
+                                                            onClick = { zoneTab = ZoneManagementTab.DETAILS })
+                                                        if (panelPorts != null) {
+                                                            CompactListRow("站点设置", Modifier.testTag("zone-tab-settings"),
+                                                                onClick = { zoneTab = ZoneManagementTab.SETTINGS })
+                                                            CompactListRow("安全", Modifier.testTag("zone-tab-security"),
+                                                                onClick = { zoneTab = ZoneManagementTab.SECURITY }, showDivider = false)
+                                                        }
+                                                    }
+                                                },
+                                                registration = {
+                                                    if (registrar != null && registrarState != null) DomainRenewPage(
+                                                        domainName = zone.name, state = registrarState, onIntent = safeRegistrarIntent,
+                                                        onOpenConsole = { openConsole(Page.BUY) }, demo = state.selected?.demo == true,
+                                                        expectedScope = account, embedded = true, onBrowserOpened = registrar::renewalOpened,
+                                                    )
+                                                },
+                                            ),
+                                        )
+                                    }
+                                } else ZonePage(zonePageState, { intent ->
+                                    if (intent == ZoneIntent.BackToList) controller.back() else management.zones.onIntent(intent)
+                                }, ZoneManagementSlots(
+                                    settings = {
+                                        if (panelPorts != null) Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
+                                            PanelEntries(listOf(ManagementPanelModule.ZONE_SETTINGS), panelPorts, actualPanelContext != null, openPanel)
+                                        } else Text("当前连接未提供站点设置。")
+                                    },
                                     security = {
-                                        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+                                        if (panelPorts != null) Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
                                             verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                             PanelEntries(listOf(ManagementPanelModule.DNSSEC), panelPorts, actualPanelContext != null, openPanel)
                                             OutlinedButton(
@@ -1209,16 +1245,15 @@ fun FlareGoApp(
                                                 enabled = actualPanelContext != null && panelPorts.zoneSettings != null,
                                                 modifier = Modifier.fillMaxWidth().testTag("management-open-UNIVERSAL_SSL"),
                                             ) { Text("Universal SSL") }
-                                        }
+                                        } else Text("当前连接未提供安全设置。")
                                     },
-                                    selectedTab=zoneTab,onTabChanged={zoneTab=it}),Modifier.consumeWindowInsets(padding),searchQuery,dnsContent)
+                                    selectedTab = zoneTab, onTabChanged = { zoneTab = it }),
+                                    Modifier.consumeWindowInsets(padding), searchQuery)
                             } else if (matchedDnsDomain != null) DnsScreen(state, searchQuery) {
                                     matchedDnsDomain.let { domain ->
                                         dialog = DialogState.Edit(domain, it)
                                     }
-                                } else Column(Modifier.fillMaxWidth().padding(20.dp)) {
-                                    Text("正在读取域名与 DNS…", Modifier.testTag("dns-zone-loading"))
-                                }
+                                } else Unit
                             Page.RESOURCE -> if (workerRelease != null && workerBrowser != null) {
                                 val workerPages = rememberSaveableStateHolder()
                                 workerPages.SaveableStateProvider(workerRelease.worker.id) {
@@ -1426,5 +1461,25 @@ private fun PanelEntries(modules:List<ManagementPanelModule>,ports:ManagementPan
             modifier=Modifier.fillMaxWidth().testTag("management-open-${module.name}")) { Text(module.title) }
         if(!available) Text("${module.title}尚待接入当前账号。")
         else if(!contextReady) Text("请等待当前账号与域名的读取，再进入此功能。")
+    }
+}
+
+@Composable
+private fun TitleRefreshIndicator(loading: Boolean, domains: Boolean) {
+    var visible by remember(loading) { mutableStateOf(false) }
+    LaunchedEffect(loading) {
+        if (loading) {
+            delay(250L)
+            visible = true
+        }
+    }
+    Spacer(Modifier.width(6.dp))
+    Box(Modifier.size(16.dp).testTag(if (domains) "domains-refresh-slot" else "page-refresh-slot")) {
+        if (visible) CircularProgressIndicator(
+            modifier = Modifier.size(16.dp)
+                .testTag(if (domains) "domains-refresh-indicator" else "page-refresh-indicator")
+                .semantics { contentDescription = if (domains) "正在刷新域名" else "正在刷新" },
+            strokeWidth = 1.8.dp,
+        )
     }
 }

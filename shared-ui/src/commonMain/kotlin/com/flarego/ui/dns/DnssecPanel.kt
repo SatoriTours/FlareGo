@@ -152,7 +152,7 @@ fun DnssecPanel(scope: ZoneScope, state: DnssecPanelState, onIntent: (DnssecPane
                 requested = null; acknowledged = emptySet(); onIntent(DnssecPanelIntent.SelectMutation(scope, DnssecMutation.DELETE))
             }, label = { Text("独立 DELETE") }, modifier = Modifier.testTag("ds-select-delete"))
         }
-        if (state.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (state.loading && (state.prepared != null || state.pendingTasks.isNotEmpty())) LinearProgressIndicator(Modifier.fillMaxWidth())
         reason?.let { Text(it, Modifier.testTag("ds-readonly-reason"), color = MaterialTheme.colorScheme.error) }
         if (supplied == null || snapshot != null) state.errors.filter { it.scope == scope }.forEach {
             Text(it.message, Modifier.testTag(if (it.source == DnssecPanelSource.ZSK) "ds-error-zsk" else "ds-error-details"), color = MaterialTheme.colorScheme.error)

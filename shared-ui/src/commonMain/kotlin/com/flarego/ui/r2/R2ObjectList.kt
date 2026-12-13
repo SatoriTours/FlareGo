@@ -49,10 +49,6 @@ fun R2ObjectList(
     val scope = rememberCoroutineScope()
 
     Column(modifier = modifier.fillMaxSize()) {
-        if (state.loading || state.refreshing) {
-            LinearProgressIndicator(modifier = Modifier.fillMaxWidth().testTag("ro-progress"))
-        }
-
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -370,7 +366,7 @@ fun R2ObjectList(
                     enabled = !state.loading,
                     modifier = Modifier.fillMaxWidth().testTag("ro-load-more"),
                 ) {
-                    Text(if (state.loading) "正在加载..." else "加载更多对象")
+                    Text("加载更多对象")
                 }
             }
             // 上传区域

@@ -64,29 +64,12 @@ fun RegistrarDirectorySection(
         else list.filter { it.name.contains(trimmedQuery, ignoreCase = true) }
     }
     var showPermissionSheet by remember(expectedScope, alignedState?.scope) { mutableStateOf(false) }
-    var awaitingRetry by remember(expectedScope, alignedState?.scope) { mutableStateOf(false) }
-    var retryStatus by remember(expectedScope, alignedState?.scope) { mutableStateOf<String?>(null) }
+    var retried by remember(expectedScope, alignedState?.scope) { mutableStateOf(false) }
 
-    LaunchedEffect(
-        alignedState?.scope,
-        alignedState?.loadingOwned,
-        alignedState?.ownedError,
-        alignedState?.ownedErrorCode,
-    ) {
-        if (alignedState == null) {
+    LaunchedEffect(alignedState?.scope, alignedState?.loadingOwned, ownedPermissionDenied) {
+        if (alignedState?.loadingOwned != true && !ownedPermissionDenied) {
             showPermissionSheet = false
-            awaitingRetry = false
-            retryStatus = null
-            return@LaunchedEffect
-        }
-        if (alignedState.loadingOwned) return@LaunchedEffect
-        if (!isOwnedListPermissionDenied(alignedState)) {
-            showPermissionSheet = false
-            awaitingRetry = false
-            retryStatus = null
-        } else if (awaitingRetry) {
-            awaitingRetry = false
-            retryStatus = "仍无读取权限，请检查 Token 权限或账号范围后重试。"
+            retried = false
         }
     }
 
@@ -100,8 +83,7 @@ fun RegistrarDirectorySection(
                 DirectoryGroup(Modifier.padding(horizontal = 16.dp).testTag("registrar-directory-group")) {
                     RegistrarOwnedPermissionRow(
                         onClick = {
-                            retryStatus = null
-                            awaitingRetry = false
+                            retried = false
                             showPermissionSheet = true
                         },
                     )
@@ -133,8 +115,7 @@ fun RegistrarDirectorySection(
     if (showPermissionSheet && alignedState != null) {
         val dismissSheet = {
             showPermissionSheet = false
-            awaitingRetry = false
-            retryStatus = null
+            retried = false
         }
         ModalBottomSheet(
             onDismissRequest = dismissSheet,
@@ -166,16 +147,10 @@ fun RegistrarDirectorySection(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                if (alignedState.loadingOwned) {
-                    LinearProgressIndicator(
-                        Modifier
-                            .fillMaxWidth()
-                            .testTag("registrar-owned-permission-loading"),
-                    )
-                }
-                retryStatus?.takeUnless { alignedState.loadingOwned }?.let { status ->
+                // A fast retry can return the same denial without ever rendering the loading state.
+                if (retried && !alignedState.loadingOwned && ownedPermissionDenied) {
                     Text(
-                        status,
+                        "仍无读取权限，请检查 Token 权限或账号范围后重试。",
                         modifier = Modifier
                             .testTag("registrar-owned-permission-status")
                             .semantics { liveRegion = LiveRegionMode.Polite },
@@ -198,8 +173,7 @@ fun RegistrarDirectorySection(
                     }
                     FilledTonalButton(
                         onClick = {
-                            awaitingRetry = true
-                            retryStatus = null
+                            retried = true
                             onIntent(RegistrarIntent.LoadOwned)
                         },
                         enabled = !alignedState.loadingOwned,
@@ -372,40 +346,37 @@ fun DomainRenewPage(
     demo: Boolean = false,
     modifier: Modifier = Modifier,
     expectedScope: AccountScope? = state.scope,
+    embedded: Boolean = false,
+    onBrowserOpened: (String) -> Unit = {},
 ) {
     val scopeAligned = expectedScope == null || state.scope == expectedScope
     if (!scopeAligned) {
-        Column(
-            modifier
-                .fillMaxSize()
-                .padding(horizontal = 20.dp, vertical = 16.dp)
-                .testTag("registrar-scope-mismatch"),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            LinearProgressIndicator(Modifier.fillMaxWidth())
-            Text(
-                "正在切换账号域名信息…",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
+        Box(modifier.fillMaxSize().testTag("registrar-scope-mismatch"))
         return
     }
     val uriHandler = LocalUriHandler.current
     val domain = remember(state.owned, domainName) {
-        state.owned.firstOrNull { it.name.equals(domainName, ignoreCase = true) }
-            ?: RegistrarDomain(name = domainName, expiresAt = null, autoRenew = null, status = "")
+        state.owned.singleOrNull { it.name.equals(domainName, ignoreCase = true) }
     }
     var showDemoSheet by remember(state.scope, domainName) { mutableStateOf(false) }
     var browserError by remember(state.scope, domainName) { mutableStateOf<String?>(null) }
 
     Column(
-        modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+        modifier.fillMaxWidth()
+            .then(if (embedded) Modifier else Modifier.fillMaxHeight().verticalScroll(rememberScrollState()))
             .padding(horizontal = 20.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        DirectoryHeading("注册与续费", Modifier.testTag("registrar-renew-domain"))
+        if (isOwnedListPermissionDenied(state) || domain == null || state.unsupported) {
+            when {
+                isOwnedListPermissionDenied(state) -> Notice("没有读取已注册域名的权限，无法确认注册或续费状态。", onRetry = { onIntent(RegistrarIntent.LoadOwned) })
+                state.unsupported -> Notice("当前连接不支持读取注册信息。")
+                state.ownedError != null -> Notice(state.ownedError.orEmpty(), onRetry = { onIntent(RegistrarIntent.LoadOwned) })
+                !state.loadingOwned -> Text("未匹配到本账号的 Cloudflare 注册记录。请到原注册商核对续费信息。")
+            }
+            return@Column
+        }
         if (demo) {
             Text(
                 "示例 · 未调用云 API · 不会扣款或修改云端",
@@ -414,8 +385,6 @@ fun DomainRenewPage(
                 color = MaterialTheme.colorScheme.tertiary,
             )
         }
-
-        DirectoryHeading(domain.name, Modifier.testTag("registrar-renew-domain"))
 
         DirectoryGroup {
             RegistrarKeyValueRow(
@@ -429,7 +398,7 @@ fun DomainRenewPage(
                 valueTag = "registrar-renew-expiry",
                 showDivider = true,
             )
-            RegistrarKeyValueRow(
+            if (domain.autoRenew != null) RegistrarKeyValueRow(
                 label = "自动续费",
                 value = when (domain.autoRenew) {
                     true -> "开启"
@@ -449,28 +418,20 @@ fun DomainRenewPage(
         }
 
         Text(
-            "续费须在官方控制台完成：选择 ${domain.name} → Manage → Renew/Extend Domain，核对年限、费用后付款；返回应用后点击「刷新到期日」核对结果。",
+            "续费须在官方控制台完成：选择 ${domain.name} → Manage → Renew/Extend Domain，核对年限、费用后付款；返回后请核对到期日，打开官网不代表续费成功。",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
 
-        if (state.loadingOwned || state.busy) {
-            LinearProgressIndicator(
-                Modifier
-                    .fillMaxWidth()
-                    .testTag("registrar-renew-loading"),
-            )
-        }
-
         matchedRenewalNoticeFor(state, domain.name)?.let { notice ->
             Surface(
-                modifier = Modifier.fillMaxWidth().testTag("registrar-renewal-notice"),
+                modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(12.dp),
                 color = MaterialTheme.colorScheme.primaryContainer,
             ) {
                 Text(
                     notice,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    modifier = Modifier.testTag("registrar-renewal-notice").padding(horizontal = 14.dp, vertical = 10.dp),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onPrimaryContainer,
                 )
@@ -483,8 +444,10 @@ fun DomainRenewPage(
             }
         }
 
-        state.error?.takeIf { it != state.ownedError }?.let { err ->
-            Notice(err)
+        state.error?.takeIf { !embedded && it != state.ownedError }?.let { err ->
+            Notice(err, onRetry = if (state.selectedName == domain.name) ({
+                onIntent(RegistrarIntent.OpenDns(domain.name))
+            }) else null)
         }
 
         browserError?.let { err ->
@@ -509,15 +472,18 @@ fun DomainRenewPage(
                         if (url != null) {
                             browserError = try {
                                 uriHandler.openUri(url)
+                                onBrowserOpened(domain.name)
                                 null
                             } catch (_: Exception) {
                                 "无法打开浏览器，请手动访问 Cloudflare 控制台完成续费。"
                             }
                         } else {
                             onOpenConsole()
+                            onBrowserOpened(domain.name)
                         }
                     }
                 },
+                enabled = !state.loadingOwned && !state.busy && state.ownedError == null,
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 48.dp)
@@ -539,7 +505,7 @@ fun DomainRenewPage(
         }
     }
 
-    if (showDemoSheet) {
+    if (showDemoSheet && domain != null && demo && !isOwnedListPermissionDenied(state)) {
         Dialog(
             onDismissRequest = { showDemoSheet = false },
             properties = DialogProperties(usePlatformDefaultWidth = false),

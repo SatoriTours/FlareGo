@@ -163,8 +163,8 @@ class DnsBatchRuntimeIntegrationTest {
         click("zone-row-batch-zone");compose.waitUntil(10000) { m.management.zones.state.value.selected!=null }
         compose.onNodeWithTag("zone-tab-dns").performClick();compose.waitUntil(10000) { m.management.dns.state.value.rows.isNotEmpty() }
         compose.onNodeWithTag("dns-more").performClick();click("dns-open-batch");compose.waitUntil(10000) { m.management.batch!!.state.value.zoneName!=null }
-        click("db-add-PATCH");click("db-select-batch-record");compose.onNodeWithTag("dns-comment").performScrollTo().performTextReplacement("native confirmed")
-        click("dns-preview");click("db-preview");compose.waitUntil(10000) { m.management.batch!!.state.value.preparedChange!=null }
+        click("db-add-PATCH");click("db-select-batch-record");click("dns-advanced");compose.onNodeWithTag("dns-comment").performScrollTo().performTextReplacement("native confirmed")
+        compose.onNodeWithTag("dns-preview").assertIsDisplayed().performClick();click("db-preview");compose.waitUntil(10000) { m.management.batch!!.state.value.preparedChange!=null }
         compose.runOnIdle { assertTrue(posts().isEmpty());assertTrue(m.operationStore.list(scope(m).connectionId).isEmpty()) }
         click("db-confirm");compose.waitUntil(10000) { m.management.batch!!.state.value.pendingTask?.state==TaskState.SUCCEEDED && !m.management.batch!!.state.value.loading }
         compose.onNodeWithTag("db-task").performScrollTo().assertExists()
@@ -206,8 +206,7 @@ class DnsBatchRuntimeIntegrationTest {
         compose.onNodeWithTag("dns-name").performScrollTo().performTextReplacement("native-example")
         compose.onNodeWithTag("dns-content").performScrollTo().performTextReplacement("example batch")
         androidx.test.espresso.Espresso.closeSoftKeyboard()
-        compose.onNodeWithTag("dns-preview").performScrollTo().assertIsDisplayed()
-        click("dns-preview")
+        compose.onNodeWithTag("dns-preview").assertIsDisplayed().performClick()
         if(compose.onAllNodesWithTag("db-preview").fetchSemanticsNodes().isEmpty()) {
             val current=m.management.batch!!.state.value
             throw AssertionError("Demo state scope=${current.scope} zone=${current.zoneName} revision=${current.revision} editor=${current.editorRevision} loading=${current.loading} error=${current.error} draft=${current.draft}\n"+compose.onRoot(useUnmergedTree=true).printToString())

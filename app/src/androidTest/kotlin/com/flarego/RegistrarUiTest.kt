@@ -159,9 +159,14 @@ class RegistrarUiTest {
         compose.onNodeWithTag("registrar-owned-example.com").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("到期日 2027-06-15 · 续费").assertIsDisplayed()
 
+        compose.captureDomainEvidence("directory")
         // 2. Demo renewal on example.com: jump previews path only; expiry updates ONLY on explicit refresh.
         compose.onNodeWithTag("registrar-owned-example.com").performScrollTo().performClick()
-        compose.onNodeWithText("续费域名").assertIsDisplayed()
+        compose.waitUntil(10_000) {
+            vm.controller.state.value.page == Page.DNS && vm.management.dns.state.value.zoneName == "example.com"
+        }
+        compose.onNodeWithTag("zone-detail-name").assertTextEquals("example.com")
+        compose.onNodeWithTag("registrar-renew-domain").assertIsDisplayed()
         compose.onNodeWithTag("registrar-renew-expiry").assertTextEquals("2027-06-15")
         compose.onNodeWithTag("registrar-renew-autorenew").assertTextEquals("关闭")
         compose.onNodeWithTag("registrar-renew-demo-note").assertIsDisplayed()
@@ -170,6 +175,7 @@ class RegistrarUiTest {
         compose.waitUntil(10_000) { vm.registrar.state.value.renewalNotice != null }
         compose.onNodeWithTag("registrar-renewal-notice").assertTextContains("到期日未变", substring = true)
 
+        compose.captureDomainEvidence("renew")
         compose.onNodeWithTag("registrar-renew-console").performScrollTo().performClick()
         compose.onNodeWithTag("registrar-demo-renew-sheet").assertIsDisplayed()
         compose.onNodeWithTag("registrar-demo-renew-confirm").performClick()
@@ -185,6 +191,24 @@ class RegistrarUiTest {
         // Back to Domains directory shows updated expiry.
         compose.onNodeWithContentDescription("返回").performClick()
         compose.onNodeWithText("到期日 2028-06-15 · 续费").performScrollTo().assertIsDisplayed()
+
+        // The DNS directory entry must resolve to the very same account + Zone, at the record list.
+        val renewalScope = checkNotNull(vm.controller.state.value.recent.filterIsInstance<RecentVisit.Zone>()
+            .firstOrNull { it.domain.name == "example.com" }).domain
+        val account = AccountScope(primary.id, primary.accountId)
+        compose.runOnIdle { vm.management.zones.onIntent(ZoneIntent.Load(account)) }
+        compose.waitUntil(10_000) { vm.management.zones.state.value.zones.any { it.ref.zoneId == renewalScope.id } }
+        compose.onNodeWithTag("zone-row-${renewalScope.id}").performScrollTo().performClick()
+        compose.waitUntil(10_000) { vm.management.dns.state.value.zoneName == "example.com" }
+        assertEquals(ZoneScope(account, renewalScope.id), vm.management.dns.state.value.scope)
+        compose.onNodeWithTag("zone-tab-dns").assertIsDisplayed()
+        compose.captureDomainEvidence("zone")
+        compose.onNodeWithTag("dns-view-all").performScrollTo().performClick()
+        compose.onNodeWithTag("dns-search-toggle").assertIsDisplayed()
+        compose.onNodeWithContentDescription("返回").performClick()
+        compose.onNodeWithTag("dns-view-all").assertExists()
+        Espresso.pressBack()
+        compose.onNodeWithTag("domain-add-menu").assertIsDisplayed()
 
         // 3. Search "example" via top-bar "+" menu -> "搜索与购买域名".
         compose.onNodeWithTag("domain-add-menu").performClick()
@@ -215,7 +239,7 @@ class RegistrarUiTest {
         compose.onNodeWithTag("registrar-quote-price").assertTextEquals("USD 9.48")
         compose.onNodeWithTag("registrar-quote-renewal").assertTextEquals("USD 9.48 / 年")
         compose.onNodeWithTag("registrar-quote-autorenew").assertTextEquals("关闭")
-        compose.onNodeWithTag("registrar-quote-nonrefundable").assertTextContains("不可退款", substring = true)
+        compose.onNodeWithTag("registrar-quote-nonrefundable").assert(hasAnyDescendant(hasText("不可退款", substring = true)))
         compose.onNodeWithTag("registrar-confirm-buy").assertTextContains("确认支付 USD 9.48")
 
         // Cancel preserves keyword & results; neither row submitted.
@@ -255,12 +279,20 @@ class RegistrarUiTest {
                 vm.management.dns.state.value.scope?.zoneId == vm.management.zones.state.value.selected?.ref?.zoneId
         }
         compose.onNodeWithTag("zone-tab-dns").assertIsSelected()
-        compose.onNodeWithTag("dns-more").performClick()
-        compose.onNodeWithTag("dns-create").performClick()
+        compose.onNodeWithTag("dns-add-record").performScrollTo().performClick()
+        compose.onNodeWithTag("nav-domains").assertDoesNotExist()
         compose.onNodeWithTag("dns-name").performScrollTo().performTextReplacement("www")
         compose.onNodeWithTag("dns-content").performScrollTo().performTextReplacement("192.0.2.25")
         Espresso.closeSoftKeyboard()
-        compose.onNodeWithTag("dns-preview").performScrollTo().performClick()
+        compose.captureDomainEvidence("edit-a")
+        compose.onNodeWithTag("dns-preview").assertIsDisplayed().performClick()
+        compose.waitUntil(10_000) { vm.management.dns.state.value.preparedChange != null }
+        compose.onNodeWithTag("dns-preview-back").assertExists()
+        compose.captureDomainEvidence("review-a")
+        Espresso.pressBack()
+        compose.onNodeWithTag("dns-content").assertTextContains("192.0.2.25")
+        compose.onNodeWithTag("dns-preview").performClick()
+        compose.waitUntil(10_000) { vm.management.dns.state.value.preparedChange != null }
         compose.onNodeWithTag("dns-preview-confirm").performScrollTo().performClick()
         compose.waitUntil(10_000) {
             vm.management.dns.state.value.rows.any { it.content == "192.0.2.25" }
@@ -613,13 +645,13 @@ class RegistrarUiTest {
 
         // While zoneState.selected genuinely still holds oldZone, Page.DNS must show loading and hide old Zone actions.
         compose.runOnIdle { assertEquals(oldZone, zoneState.value.selected) }
-        compose.onNodeWithTag("dns-zone-loading").assertIsDisplayed()
+        compose.onNodeWithTag("dns-zone-loading").assertDoesNotExist()
         compose.onNodeWithTag("zone-tab-dns").assertDoesNotExist()
         compose.onNodeWithText("old.example.com").assertDoesNotExist()
 
         // Even with matching zoneId but mismatched domain name, still must not render Zone/DNS controls.
         compose.runOnIdle { zoneState.value = zoneState.value.copy(selected = wrongNameSameId) }
-        compose.onNodeWithTag("dns-zone-loading").assertIsDisplayed()
+        compose.onNodeWithTag("dns-zone-loading").assertDoesNotExist()
         compose.onNodeWithTag("zone-tab-dns").assertDoesNotExist()
 
         // Once account + zoneId + name all match, DNS management becomes available.
@@ -1158,7 +1190,8 @@ class RegistrarUiTest {
         val regTitle = compose.onNodeWithText("注册与续费").performScrollTo().assertIsDisplayed().getUnclippedBoundsInRoot()
         assertTrue("DNS 托管必须在注册与续费之前", dnsTitle.bottom < regTitle.top)
         compose.onNodeWithTag("registrar-owned-permission-row").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithTag("registrar-owned-permission-badge").assertIsDisplayed()
+        compose.onNodeWithTag("registrar-owned-permission-badge", useUnmergedTree = true).assertIsDisplayed()
+        compose.captureDomainEvidence("permission-row")
         compose.onNodeWithText("已注册域名").assertIsDisplayed()
         compose.onNodeWithText("需授权").assertIsDisplayed()
         compose.onNodeWithTag("zone-row-zone-hosted-1").performScrollTo().assertIsDisplayed()
@@ -1167,9 +1200,11 @@ class RegistrarUiTest {
         compose.onNodeWithTag("domain-add-menu").performClick()
         compose.onNodeWithTag("domain-add-buy").performClick()
         compose.waitUntil(5_000) { appControllerRef.state.value.page == Page.BUY }
+        val beforeReturn = compose.runOnIdle { listCallAccounts.size }
         compose.onNodeWithContentDescription("返回").performClick()
         compose.waitUntil(5_000) { appControllerRef.state.value.page == Page.DOMAINS }
-        compose.waitUntil(5_000) { !registrarRef.state.value.loadingOwned }
+        // Returning triggers LoadOwned in a LaunchedEffect; the previous idle state is not its completion.
+        compose.waitUntil(5_000) { listCallAccounts.size == beforeReturn + 1 && !registrarRef.state.value.loadingOwned }
 
         // Tap whole permission row -> opens BottomSheet with guidance, close & LoadOwned retry.
         val callsBeforeSheet = listCallAccounts.size
@@ -1186,6 +1221,7 @@ class RegistrarUiTest {
         compose.onNodeWithTag("registrar-owned-permission-retry").performClick()
         compose.waitUntil(5_000) { listCallAccounts.size == callsBeforeSheet + 1 && !registrarRef.state.value.loadingOwned }
         compose.onNodeWithTag("registrar-owned-permission-status").assertIsDisplayed()
+            .assertTextContains("仍无读取权限", substring = true)
         compose.runOnIdle { assertTrue(listCallAccounts.all { it == scopeA }) }
 
         // Retry with non-permission network error closes sheet and restores normal floating Notice (not mislabeled).
@@ -1284,7 +1320,7 @@ class RegistrarUiTest {
             darkLargeNarrow.value = true
         }
         compose.onNodeWithTag("registrar-owned-permission-row").assertIsDisplayed().assertHeightIsAtLeast(48.dp)
-        compose.onNodeWithTag("registrar-owned-permission-badge").assertIsDisplayed()
+        compose.onNodeWithTag("registrar-owned-permission-badge", useUnmergedTree = true).assertIsDisplayed()
         compose.onNodeWithTag("registrar-owned-permission-row").performClick()
         compose.onNodeWithTag("registrar-owned-permission-sheet").assertIsDisplayed()
         compose.onNodeWithTag("registrar-owned-permission-close").performScrollTo().assertIsDisplayed().assertHeightIsAtLeast(48.dp)

@@ -1,6 +1,9 @@
 package com.flarego
 
 import android.graphics.Bitmap
+import android.view.WindowManager
+import androidx.activity.ComponentActivity
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
@@ -12,7 +15,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.width
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.text.TextLayoutResult
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
@@ -39,7 +42,7 @@ import org.junit.Test
 
 /** Real leaf UI, fake callback boundary only: these tests do not claim API writes. */
 class DnsManagementUiTest {
-    @get:Rule val compose = createComposeRule()
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private var latest = DnsFormDraft()
     private val previews = mutableListOf<DnsRecordInput>()
     private var confirmed = 0
@@ -82,6 +85,7 @@ class DnsManagementUiTest {
                         ?.hideSoftInputFromWindow(view.windowToken, 0)
                 }
         }
+        androidx.test.espresso.Espresso.closeSoftKeyboard()
         if (android.os.Build.VERSION.SDK_INT >= 30) {
             compose.waitUntil(5_000) {
                 android.view.inspector.WindowInspector.getGlobalWindowViews().none {
@@ -95,14 +99,17 @@ class DnsManagementUiTest {
         .performScrollTo().performTextReplacement(text)
     private fun click(tag: String) {
         hideKeyboard()
-        compose.onNodeWithTag(tag).performScrollTo().assertIsDisplayed().performClick()
+        val node = compose.onNodeWithTag(tag)
+        if (tag != "dns-preview" && tag != "dns-form-cancel") node.performScrollTo()
+        node.assertIsDisplayed().performClick()
     }
     private fun preview() = click("dns-preview")
 
     private fun screenshot(name: String) {
         compose.waitForIdle()
         val instrumentation = InstrumentationRegistry.getInstrumentation()
-        val folder = File(instrumentation.targetContext.getExternalFilesDir(null), "task4-leaf-screenshots").apply { mkdirs() }
+        val folder = domainEvidenceDir() ?: File(instrumentation.targetContext.getExternalFilesDir(null),
+            "task4-leaf-screenshots").apply { mkdirs() }
         instrumentation.uiAutomation.takeScreenshot()?.let { bitmap ->
             File(folder, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
             bitmap.recycle()
@@ -120,6 +127,7 @@ class DnsManagementUiTest {
 
     @Test fun invalidNumericEditHasImmediateFieldFeedbackAndKeepsDraft() {
         form(DnsFormDraft(fields = obj("""{"content":"192.0.2.1"}""")))
+        click("dns-ttl-custom")
         edit("dns-ttl", "not-a-number")
         compose.onNodeWithTag("dns-ttl").assert(
             SemanticsMatcher.keyIsDefined(androidx.compose.ui.semantics.SemanticsProperties.Error))
@@ -142,7 +150,7 @@ class DnsManagementUiTest {
         compose.runOnIdle { assertEquals("invalid", latest.edits["data.port"]); assertTrue(previews.isEmpty()) }
         screenshot("dns-port-error")
         preview()
-        compose.onNodeWithTag("dns-form-error").performScrollTo()
+        compose.onNodeWithTag("dns-form-error").assertIsDisplayed()
             .assertTextEquals("端口请输入有效数字；不会自动转换为 0")
         compose.runOnIdle { assertTrue(previews.isEmpty()) }
         edit("dns-data-port", "")
@@ -210,7 +218,7 @@ class DnsManagementUiTest {
         form(DnsFormDraft("SRV", "@", obj("""{"data":{"priority":10,"weight":5,"port":443,"target":"sip.example.com"}}""")))
         edit("dns-data-port", "oops")
         preview()
-        compose.onNodeWithTag("dns-form-error").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag("dns-form-error").assertIsDisplayed()
         compose.onNodeWithTag("dns-data-port").performScrollTo().assertTextContains("oops")
         compose.runOnIdle { assertTrue(previews.isEmpty()); assertEquals("oops", latest.edits["data.port"]) }
         edit("dns-data-port", "65536"); preview()
@@ -261,17 +269,96 @@ class DnsManagementUiTest {
 
     @Test fun ttlEntitlementAndProxyConstraintsAreRespected() {
         form(DnsFormDraft("A", "@", obj("""{"content":"198.51.100.4"}""")))
-        edit("dns-ttl", "30"); preview()
+        click("dns-ttl-custom"); edit("dns-ttl", "30"); preview()
         compose.runOnIdle { assertTrue(previews.isEmpty()) }
-        compose.onNodeWithTag("dns-form-error").performScrollTo().assertTextContains("60", substring = true)
-        edit("dns-ttl", "3600"); click("dns-proxied"); preview()
+        compose.onNodeWithTag("dns-form-error", useUnmergedTree = true).assertIsDisplayed().assertTextContains("60", substring = true)
+        edit("dns-ttl", "3600"); click("dns-proxied")
+        compose.onNodeWithTag("dns-ttl").assertDoesNotExist()
+        compose.onNodeWithText("TTL 自动").performScrollTo().assertIsDisplayed()
+        click("dns-proxied")
+        compose.onNodeWithTag("dns-ttl").assertTextContains("3600")
+        click("dns-proxied"); preview()
         compose.runOnIdle { assertEquals(1, previews.single().fields["ttl"]!!.jsonPrimitive.int) }
+    }
+
+    @Test fun customTtlOnlyShowsTheActiveRangeOrItsInputError() {
+        form(DnsFormDraft(fields = obj("""{"content":"192.0.2.2"}""")), constraints = DnsConstraints(120, 8000))
+        click("dns-ttl-custom")
+        edit("dns-ttl", "7201")
+        compose.onNodeWithText("允许值：1", substring = true).assertDoesNotExist()
+        compose.onAllNodesWithText("120–8000", substring = true, useUnmergedTree = true).assertCountEquals(1)
+        compose.onNodeWithTag("dns-ttl").assertTextContains("120–8000", substring = true)
+        edit("dns-ttl", "bad")
+        compose.onNodeWithText("120–8000", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("请输入有效数字", substring = true).assertExists()
+        edit("dns-ttl", "7201"); preview()
+        compose.runOnIdle { assertEquals(7201, previews.single().fields["ttl"]!!.jsonPrimitive.int) }
+    }
+
+    @Test fun advancedPatchKeepsExistingValuesAndOnlySendsEditedLeavesAfterFolding() {
+        val port = pagePort("A")
+        val row = port.state.value.rows.single().copy(name = "www.example.com", content = "192.0.2.10",
+            fields = obj("""{"content":"192.0.2.10","ttl":3600,"proxied":false,"settings":{"ipv4_only":true},"tags":["team:dns"],"comment":"keep"}"""))
+        port.mutable.value = port.state.value.copy(rows = listOf(row), detail = row)
+        installPage(port)
+        click("dns-detail-patch")
+        compose.onNodeWithTag("dns-settings-ipv4_only").assertDoesNotExist()
+        compose.onNodeWithTag("dns-tags").assertDoesNotExist()
+        compose.onNodeWithTag("dns-content").assertTextContains("192.0.2.10")
+        click("dns-advanced")
+        compose.onNodeWithTag("dns-settings-ipv4_only").assertIsOn().assertTextContains("仅 IPv4")
+        compose.onNodeWithTag("dns-tags").assertTextContains("标签").assertTextContains("""["team:dns"]""")
+        compose.onNodeWithTag("dns-comment").assertTextContains("keep")
+        click("dns-settings-ipv4_only")
+        edit("dns-tags", """["team:new"]""")
+        click("dns-advanced")
+        compose.onNodeWithTag("dns-tags").assertDoesNotExist()
+        preview()
+        compose.runOnIdle {
+            val sent = port.intents.filterIsInstance<DnsIntent.Preview>().single()
+            assertEquals(obj("""{"settings":{"ipv4_only":false},"tags":["team:new"]}"""), sent.input!!.fields)
+            assertTrue(port.intents.none { it is DnsIntent.Confirm })
+        }
+        compose.onNodeWithText("仅 IPv4").assertExists()
+        compose.onNodeWithText("变更后：\n关闭").assertExists()
+        click("dns-preview-back")
+        click("dns-advanced")
+        compose.onNodeWithTag("dns-settings-ipv4_only").assertIsOff()
+        compose.onNodeWithTag("dns-tags").assertTextContains("""["team:new"]""")
+    }
+
+    @Test fun dnsOnlyPresetsAndCustomTtlPreserveNonPresetSeconds() {
+        form(DnsFormDraft("A", "www", obj("""{"content":"192.0.2.2","ttl":7200,"proxied":false}""")))
+        compose.onNodeWithTag("dns-ttl-custom").assertIsSelected()
+        compose.onNodeWithTag("dns-ttl").assertTextContains("7200")
+        click("dns-proxied")
+        compose.onNodeWithTag("dns-ttl-custom").assertDoesNotExist()
+        click("dns-proxied")
+        compose.onNodeWithTag("dns-ttl").assertTextContains("7200")
+        click("dns-ttl-300"); preview()
+        compose.runOnIdle { assertEquals(300, previews.single().fields["ttl"]!!.jsonPrimitive.int) }
+        click("dns-preview-back"); click("dns-ttl-custom")
+        compose.onNodeWithTag("dns-ttl").assertTextContains("7200")
+        edit("dns-ttl", "7201")
+        for (ttl in listOf("1", "60", "3600", "300")) {
+            click("dns-ttl-$ttl")
+            compose.onNodeWithTag("dns-ttl-$ttl").assertIsSelected()
+            compose.onNodeWithTag("dns-ttl").assertDoesNotExist()
+        }
+        click("dns-ttl-custom")
+        compose.onNodeWithTag("dns-ttl").assertTextContains("7201")
+        click("dns-proxied"); preview()
+        compose.runOnIdle { assertEquals(1, previews.last().fields["ttl"]!!.jsonPrimitive.int) }
+        click("dns-preview-back"); click("dns-proxied")
+        compose.onNodeWithTag("dns-ttl").assertTextContains("7201")
+        preview()
+        compose.runOnIdle { assertEquals(7201, previews.last().fields["ttl"]!!.jsonPrimitive.int) }
     }
 
     @Test fun unknownNestedFieldsAreRetainedAndBlockUnsafePreview() {
         form(DnsFormDraft("SRV", "@", obj("""{"data":{"priority":10,"weight":5,"port":443,"target":"sip.example.com","future":7}}""")))
         edit("dns-data-port", "8443"); preview()
-        compose.onNodeWithTag("dns-form-error").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag("dns-form-error").assertIsDisplayed()
         compose.runOnIdle { assertTrue(previews.isEmpty()); assertTrue("future" in latest.fields["data"]!!.jsonObject) }
     }
 
@@ -309,7 +396,12 @@ class DnsManagementUiTest {
 
     @Test fun structuredJsonArrayRejectsObjectAndPreservesTypedTagsAndSettings() {
         form(DnsFormDraft("A", "@", obj("""{"content":"198.51.100.4"}""")))
-        edit("dns-tags", """{"url":"https://example.invalid"}"""); preview()
+        compose.onNodeWithTag("dns-tags").assertDoesNotExist()
+        click("dns-advanced")
+        edit("dns-tags", """{"url":"https://example.invalid"}""")
+        click("dns-advanced"); preview()
+        compose.onNodeWithTag("dns-form-error").assertTextContains("标签", substring = true)
+        compose.onNodeWithTag("dns-tags").assertExists()
         compose.runOnIdle { assertTrue(previews.isEmpty()) }
         edit("dns-tags", """["team:dns","env:test"]""")
         click("dns-settings-ipv4_only")
@@ -341,6 +433,24 @@ class DnsManagementUiTest {
             compose.runOnIdle { assertTrue("Unexpected preview for $value", previews.isEmpty()) }
             compose.onNodeWithTag("dns-data-port").performScrollTo().assertTextContains(value)
         }
+    }
+
+    @Test fun previewExplainsChangedLeavesAndConcurrentWritesOnce() {
+        compose.setContent { FlareGoTheme {
+            DnsChangePreview(Preview(DnsWriteMode.PATCH, "example.com", setOf("content", "settings", "ttl"),
+                listOf("预提交回读不构成强原子并发保证；Cloudflare 未提供 CAS，读取与提交之间仍可能发生竞争。", "额外风险提示")),
+                target, {}, {}, {}, fields = listOf(DnsPreviewField("content", "192.0.2.10", "192.0.2.44"),
+                    DnsPreviewField("settings.ipv4_only", "true", "false"), DnsPreviewField("ttl", "300", "1")))
+        } }
+        compose.onAllNodesWithText("CAS", substring = true).assertCountEquals(1)
+        compose.onNodeWithTag("dns-preview-cas").assertTextContains("提交", substring = true)
+        compose.onNodeWithText("额外风险提示").assertExists()
+        listOf("content", "settings", "settings.ipv4_only", "ttl").forEach { compose.onNodeWithText(it).assertDoesNotExist() }
+        compose.onAllNodesWithText("记录内容").assertCountEquals(1)
+        compose.onAllNodesWithText("仅 IPv4").assertCountEquals(1)
+        compose.onNodeWithText("变更后：\n自动").assertExists()
+        compose.onNodeWithText("变更前：\n300 秒").assertExists()
+        compose.onNodeWithText("变更后：\n关闭").assertExists()
     }
 
     @Test fun omittedPatchValueIsShownAsUnchangedRatherThanRemoved() {
@@ -387,8 +497,13 @@ class DnsManagementUiTest {
     }
 
     @Test fun narrowShortScreenLargeFontAndLongTxtKeepBottomActionsReachable() {
+        // The test manifest's bare ComponentActivity otherwise pans the whole window behind the IME.
+        compose.runOnUiThread {
+            compose.activity.enableEdgeToEdge()
+            compose.activity.window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        }
         form(DnsFormDraft("TXT"), fontScale = 2f)
-        val title = compose.onNodeWithText("DNS 记录").getUnclippedBoundsInRoot()
+        val title = compose.onNodeWithText("添加记录").getUnclippedBoundsInRoot()
         compose.runOnIdle { assertTrue("Title overlaps the 24dp system status bar", title.top >= 24.dp) }
         val bounds = compose.onRoot().getUnclippedBoundsInRoot()
         compose.runOnIdle {
@@ -399,7 +514,8 @@ class DnsManagementUiTest {
         edit("dns-content", long)
         compose.onNodeWithTag("dns-content").performScrollTo().assertIsDisplayed()
         screenshot("narrow-large-font-txt")
-        compose.onNodeWithTag("dns-form-cancel").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag("dns-form-cancel").assertIsDisplayed()
+        compose.onNodeWithTag("dns-preview").assertIsDisplayed()
         screenshot("narrow-large-font-form-actions")
         preview()
         compose.runOnIdle { assertEquals(long, previews.single().fields["content"]!!.jsonPrimitive.content) }
@@ -428,6 +544,8 @@ class DnsManagementUiTest {
         compose.onNodeWithTag("dns-create").assertDoesNotExist()
         compose.onNodeWithTag("dns-filter-name").assertDoesNotExist()
         compose.onNodeWithTag("dns-detail-ttl").assertDoesNotExist()
+        compose.onNodeWithTag("dns-add-record").assertExists()
+        compose.onNodeWithTag("dns-view-all").assertExists()
         screenshot("dns-compact-list")
         click("dns-record-page-record")
         screenshot("dns-compact-detail")
@@ -441,14 +559,44 @@ class DnsManagementUiTest {
         compose.runOnIdle { assertTrue(port.intents.none { it is DnsIntent.BeginEdit || it is DnsIntent.Preview || it is DnsIntent.Confirm }) }
     }
 
+    @Test fun mxEditorHasPriorityButNoProxyAndPatchCannotChangeType() {
+        form(DnsFormDraft("MX", "@", obj("""{"content":"mail.example.com","priority":10}""")),
+            method = DnsWriteMethod.PATCH)
+        compose.onNodeWithTag("dns-proxied").assertDoesNotExist()
+        compose.onNodeWithTag("dns-type-A").assertDoesNotExist()
+        compose.onNodeWithTag("dns-priority").performScrollTo().assertTextContains("10")
+        compose.onNodeWithTag("dns-preview").assertTextEquals("核对变更")
+        screenshot("dns-edit-mx")
+    }
+
+    @Test fun permissionDeniedNeverOffersCachedWriteActions() {
+        val port = pagePort()
+        port.mutable.value = port.state.value.copy(detail = null, readPermissionDenied = true)
+        installPage(port)
+        compose.onNodeWithTag("dns-add-record").assertDoesNotExist()
+        compose.onNodeWithTag("dns-record-page-record").assertDoesNotExist()
+    }
+
+    @Test fun readOnlyDnsListsDataButDoesNotOfferMutations() {
+        val port = pagePort()
+        port.mutable.value = port.state.value.copy(detail = null, writePermissionDenied = true)
+        installPage(port)
+        compose.onNodeWithTag("dns-add-record").assertDoesNotExist()
+        click("dns-record-page-record")
+        compose.onNodeWithTag("dns-detail-ttl").assertExists()
+        compose.onNodeWithTag("dns-detail-patch").assertDoesNotExist()
+        compose.onNodeWithTag("dns-detail-replace").assertDoesNotExist()
+        compose.onNodeWithTag("dns-detail-delete").assertDoesNotExist()
+    }
+
     @Test fun cachedRowCanBeInspectedWithoutGrantingWriteAuthority() {
         val port = pagePort()
         port.mutable.value = port.state.value.copy(detail = null, fromCache = true, error = "离线")
         installPage(port)
         click("dns-record-page-record")
         compose.onNodeWithTag("dns-detail-ttl").assertExists()
-        compose.onNodeWithTag("dns-detail-patch").performScrollTo().assertIsNotEnabled()
-        compose.onNodeWithTag("dns-detail-delete").performScrollTo().assertIsNotEnabled()
+        compose.onNodeWithTag("dns-detail-patch").assertDoesNotExist()
+        compose.onNodeWithTag("dns-detail-delete").assertDoesNotExist()
         compose.runOnIdle { assertTrue(port.intents.none { it is DnsIntent.Preview || it is DnsIntent.Confirm }) }
     }
 
@@ -456,13 +604,26 @@ class DnsManagementUiTest {
         val fields = if (type == "SRV") obj("""{"data":{"priority":10,"weight":5,"port":443,"target":"sip.example.com"},"ttl":3600,"comment":"keep"}""")
             else obj("""{"content":"opaque"}""")
         val row = DnsRecordView("page-record", type, "_sip._tcp.example.com", null, 3600, false, null, fields,
-            if (type == "FUTURE") "未来类型仅支持查看" else null, setOf("future"))
+            if (type == "FUTURE") "未来类型仅支持查看" else null, if (type == "FUTURE") setOf("future") else emptySet())
         return TestDnsPagePort(DnsPageState(scope = pageScope, zoneName = "example.com", rows = listOf(row), detail = row,
-            records = listOf(DnsRecordDocument(row.id, pageScope, obj("""{"id":"page-record","type":"$type","future":{"opaque":true}}""")))))
+            records = listOf(DnsRecordDocument(row.id, pageScope, JsonObject(fields + obj("""{"id":"page-record","type":"$type","name":"${row.name}"}"""))))))
     }
 
     private fun installPage(port: TestDnsPagePort) {
         compose.setContent { FlareGoTheme { val state by port.state.collectAsState(); DnsPage(state, port::onIntent) } }
+    }
+
+    @Test fun enablingProxyInPatchAlsoPreviewsAutomaticTtl() {
+        val port = pagePort("A")
+        val row = port.state.value.rows.single().copy(content = "192.0.2.10",
+            fields = obj("""{"content":"192.0.2.10","ttl":3600,"proxied":false}"""))
+        port.mutable.value = port.state.value.copy(rows = listOf(row), detail = row)
+        installPage(port)
+        click("dns-detail-patch"); click("dns-proxied"); preview()
+        compose.runOnIdle {
+            val delta = port.intents.filterIsInstance<DnsIntent.Preview>().single().input!!.fields
+            assertEquals(obj("""{"proxied":true,"ttl":1}"""), delta)
+        }
     }
 
     @Test fun pagePatchUsesOnlyEditedNestedFieldAndInvalidatesUnparsedText() {
@@ -486,6 +647,58 @@ class DnsManagementUiTest {
         compose.runOnIdle { assertTrue(port.intents.last() == DnsIntent.Cancel); assertTrue(port.intents.none { it is DnsIntent.Confirm }) }
     }
 
+    @Test fun patchCanSwitchToReplacementForSameRecordWithoutSending() {
+        val port = pagePort(); installPage(port)
+        click("dns-detail-patch"); edit("dns-data-port", "8443")
+        compose.onNodeWithTag("dns-switch-replace").assertTextContains("覆盖", substring = true)
+        click("dns-switch-replace")
+        compose.onNodeWithTag("dns-type-MX").assertExists()
+        compose.onNodeWithTag("dns-data-port").assertTextContains("8443")
+        click("dns-type-MX")
+        edit("dns-content", "mail.example.com"); edit("dns-priority", "10"); preview()
+        compose.onNodeWithTag("dns-preview-mode").assertTextContains("PUT 完整替换")
+        compose.runOnIdle {
+            val intent = port.intents.filterIsInstance<DnsIntent.Preview>().single()
+            assertEquals(DnsWriteMode.REPLACE, intent.mode)
+            assertEquals("page-record", intent.recordId)
+            assertEquals("MX", intent.input!!.type)
+            assertTrue(port.intents.none { it is DnsIntent.Confirm })
+        }
+        click("dns-preview-back")
+        compose.onNodeWithTag("dns-type-MX").assertIsSelected()
+        compose.onNodeWithTag("dns-priority").assertTextContains("10")
+    }
+
+    @Test fun unknownFieldsDisableReplacementButAllowSafePatch() {
+        val port = pagePort()
+        val row = port.state.value.rows.single().copy(unknownFields = setOf("settings.future"))
+        port.mutable.value = port.state.value.copy(rows = listOf(row), detail = row)
+        installPage(port)
+        compose.onNodeWithTag("dns-detail-replace").assertDoesNotExist()
+        compose.onNodeWithText("无法完整替换", substring = true).assertExists()
+        click("dns-detail-patch")
+        compose.onNodeWithTag("dns-switch-replace").assertDoesNotExist()
+        compose.onNodeWithText("无法完整替换", substring = true).assertExists()
+    }
+
+    @Test fun submittingDoesNotExposeDraftOrRespondToSystemBack() {
+        val port = pagePort()
+        installPage(port)
+        click("dns-detail-patch"); edit("dns-data-port", "8443")
+        hideKeyboard()
+        compose.runOnIdle { port.mutable.value = port.state.value.copy(submitting = true) }
+        compose.onNodeWithTag("dns-submitting").assertIsDisplayed()
+        compose.onNodeWithTag("dns-form-cancel").assertDoesNotExist()
+        compose.onNodeWithTag("dns-preview").assertDoesNotExist()
+        androidx.test.espresso.Espresso.pressBack()
+        compose.runOnIdle {
+            assertTrue(port.intents.none { it is DnsIntent.Cancel || it is DnsIntent.BackToDraft })
+            port.mutable.value = port.state.value.copy(submitting = false, error = "确认失败")
+        }
+        compose.onNodeWithTag("dns-form-cancel").assertIsEnabled()
+        compose.onNodeWithTag("dns-data-port").assertTextContains("8443")
+    }
+
     @Test fun pagePutHasSeparatePreviewAndConfirmsOnlyDisplayedIdAndRevision() {
         val port = pagePort(); installPage(port)
         click("dns-detail-replace"); edit("dns-data-port", "8443"); preview()
@@ -505,14 +718,16 @@ class DnsManagementUiTest {
         val port = pagePort("FUTURE")
         port.mutable.value = port.state.value.copy(detail = null, next = PageToken.Number(2))
         installPage(port)
+        compose.onNodeWithText("DNS 解析 · 已加载 1 条").assertExists()
+        click("dns-view-all")
         compose.onNodeWithTag("dns-more").performClick(); click("dns-filter-open"); edit("dns-filter-name", "www"); edit("dns-filter-type", "TXT"); compose.onNodeWithTag("dns-filter-apply").performClick()
         compose.runOnIdle { assertEquals(DnsIntent.Load(pageScope, DnsFilter(name = "www", type = "TXT")), port.intents.last()) }
         click("dns-load-more")
         compose.runOnIdle { assertEquals(DnsIntent.LoadMore, port.intents.last()) }
         click("dns-record-page-record")
         compose.onNodeWithTag("dns-detail-readonly").performScrollTo().assertTextContains("仅支持查看", substring = true)
-        compose.onNodeWithTag("dns-detail-patch").assertIsNotEnabled()
-        compose.onNodeWithTag("dns-detail-replace").assertIsNotEnabled()
+        compose.onNodeWithTag("dns-detail-patch").assertDoesNotExist()
+        compose.onNodeWithTag("dns-detail-replace").assertDoesNotExist()
         click("dns-raw-toggle")
         compose.onNodeWithTag("dns-raw-readonly").performScrollTo().assertTextContains("opaque", substring = true)
         compose.runOnIdle { assertTrue(port.intents.none { it is DnsIntent.Preview || it is DnsIntent.Confirm }) }
@@ -525,7 +740,7 @@ class DnsManagementUiTest {
             "结果未知，请只读核对", null, null, 1, 1)
         port.mutable.value = port.state.value.copy(pendingTask = task)
         installPage(port)
-        compose.onNodeWithTag("dns-detail-patch").performScrollTo().assertIsNotEnabled()
+        compose.onNodeWithTag("dns-detail-patch").assertDoesNotExist()
         click("dns-task-reconcile")
         compose.runOnIdle { assertEquals(DnsIntent.Reconcile(task.id), port.intents.last()); assertTrue(port.intents.none { it is DnsIntent.Preview || it is DnsIntent.Confirm }) }
     }

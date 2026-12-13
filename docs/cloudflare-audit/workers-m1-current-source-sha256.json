@@ -8,7 +8,7 @@
     "previous": "8a69fc776de4724d3b9d47a867476a91cc8ef4099d60596997f8ca5b547dff08"
   },
   "app/src/main/kotlin/com/flarego/FlareGoViewModel.kt": {
-    "current": "8ceb2c174e484091d9191ee5b039fe0e31349e09ad1ee2e9fc1c98515e719325",
+    "current": "76b0b1a71ee565686a7e193d4213583b9078de618ec10de9df0ece1f4cc32d35",
     "previous": "06d43f5d0d2d72e5e90d418106acd49424093fce9667f0ab9985feeef6866f73"
   },
   "shared-core/src/commonMain/kotlin/com/flarego/core/cloudflare/HttpTransport.kt": {
@@ -20,7 +20,7 @@
     "previous": "2d2c7c4d72ab19fece7a4898885ea8efb9f70f7fd4d3e86135b6383442410137"
   },
   "shared-core/src/commonMain/kotlin/com/flarego/core/cloudflare/protocol/CloudflareGateway.kt": {
-    "current": "9101872626145a0008e2408ea1e7a3f0c1d35ae2b328c69d8e93937a749039ba",
+    "current": "3e71bcabb5c63cfa932efc6b94fe4d2567d2b3311dd0d29eae8f4b8c07795f53",
     "previous": "d636427574290e8e995c22f2e02b39caf52b3837106c102ac390198a4509412d"
   },
   "shared-core/src/commonMain/kotlin/com/flarego/core/cloudflare/zones/CloudflareZoneClient.kt": {
@@ -52,11 +52,11 @@
     "previous": "6c8f6cfc550eb03394e8d0c64169f78970db58a683940884a8e84496392c04cd"
   },
   "shared-ui/src/commonMain/kotlin/com/flarego/ui/FlareGoApp.kt": {
-    "current": "bf2687aa1755920d0cf5c5084caf21df9726c163c1e24fe2a3e7a0bca78db250",
+    "current": "294f8989eea1af04097aa6867901a2f7393a243ae429298d9b507d0b12d2472a",
     "previous": "bfd4304688a932c4c0341202f4b6318c596a91ec73a7a30582df36ebfbf98ff3"
   },
   "shared-ui/src/commonMain/kotlin/com/flarego/ui/Screens.kt": {
-    "current": "dd6b68b01a4539d4660eb05aa8c15423166d775dce1aca69b43bda1f2b465504",
+    "current": "697992dfbe20ddf3d4dc95a5893c17689b45653cf969a64aa5f40a2243a15d8c",
     "previous": "475076db188698bec4b6ff842389f110577a9295a5f8f5e4a6d0e0a1a6c8b6a1"
   }
 }

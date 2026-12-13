@@ -976,7 +976,7 @@ class WorkerReleasesUiTest {
         assertTrue(requests.all { it.method == "GET" })
     }
 
-    @Test fun mainActivityDnsReviewReturnsToSameOpenedRecord() {
+    private fun openExistingDemoA(captureColdFrame: Boolean = false): String {
         val m = checkNotNull(model)
         assertTrue(initial.isEmpty())
         compose.runOnIdle {
@@ -984,7 +984,19 @@ class WorkerReleasesUiTest {
             m.controller.reloadConnections(listOf(demo))
             m.onManagementResume()
         }
-        compose.onNodeWithTag("nav-domains").performClick()
+        if (captureColdFrame) compose.mainClock.autoAdvance = false
+        try {
+            compose.onNodeWithTag("nav-domains").performClick()
+            if (captureColdFrame) {
+                compose.mainClock.advanceTimeByFrame()
+                compose.onNodeWithText("DNS 托管").assertIsDisplayed()
+                compose.captureDomainEvidence("cold-domains")
+                compose.onNodeWithText("已加载列表暂无域名").assertDoesNotExist()
+                compose.onNodeWithText("0 个").assertDoesNotExist()
+            }
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
         compose.waitUntil(12_000) { m.management.zones.state.value.zones.isNotEmpty() }
         compose.onNodeWithTag("zone-row-zone-demo").performClick()
         compose.waitUntil(12_000) { m.management.dns.state.value.rows.any { it.type == "A" } }
@@ -993,13 +1005,52 @@ class WorkerReleasesUiTest {
         compose.waitUntil(12_000) { m.management.dns.state.value.detail?.id == record.id }
         compose.onNodeWithTag("dns-detail-patch").performScrollTo().performClick()
         compose.waitUntil(12_000) { m.management.dns.state.value.mode != null }
+        compose.onNodeWithTag("dns-content").assertTextContains("192.0.2.10")
+        return record.id
+    }
+
+    @Test fun mainActivityExistingAReportsOnlyCustomSecondsAboveIme() {
+        openExistingDemoA()
+        compose.onNodeWithTag("dns-proxied").performScrollTo().assertIsOn().performClick()
+        compose.onNodeWithTag("dns-ttl-custom").performScrollTo().performClick()
+        compose.onNodeWithTag("dns-ttl").performScrollTo().performClick().performTextReplacement("7201")
+        if (android.os.Build.VERSION.SDK_INT >= 30) compose.waitUntil(5_000) {
+            compose.activity.window.decorView.rootWindowInsets?.isVisible(android.view.WindowInsets.Type.ime()) == true
+        }
+        compose.onNodeWithTag("dns-ttl").assertTextContains("7201")
+        compose.onNodeWithText("允许值：1", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("60–86400", substring = true, useUnmergedTree = true).assertIsDisplayed()
+        compose.runOnIdle { assertTrue(compose.activity.hasWindowFocus()) }
+        compose.captureDomainEvidence("existing-ttl-ime", includeIme = true)
+        Espresso.closeSoftKeyboard()
+        compose.onNodeWithTag("dns-preview").performClick()
+        compose.onNodeWithText("变更后：\n7201 秒").assertExists()
+        compose.onNodeWithContentDescription("返回").performClick()
+        compose.onNodeWithTag("dns-ttl").performScrollTo().assertTextContains("7201")
+        compose.captureDomainEvidence("existing-ttl-back")
+        assertTrue(requests.isEmpty())
+    }
+
+    @Test fun mainActivityDnsReviewReturnsToSameOpenedRecord() {
+        val recordId = openExistingDemoA(captureColdFrame = true)
+        val m = checkNotNull(model)
+        compose.captureDomainEvidence("existing-a")
+        compose.onNodeWithTag("dns-tags").assertDoesNotExist()
+        compose.onNodeWithTag("dns-settings-ipv4_only").assertDoesNotExist()
         compose.onNodeWithTag("dns-content").performScrollTo().performTextReplacement("192.0.2.44")
         Espresso.closeSoftKeyboard()
-        compose.onNodeWithTag("dns-preview").performScrollTo().performClick()
+        compose.onNodeWithTag("dns-preview").assertIsDisplayed().performClick()
         compose.waitUntil(12_000) { m.management.dns.state.value.preparedChange != null }
+        compose.onAllNodesWithText("IPv4 地址").assertCountEquals(1)
+        compose.onAllNodesWithText("CAS", substring = true).assertCountEquals(1)
+        compose.onNodeWithText("content").assertDoesNotExist()
+        compose.onNodeWithText("变更前：\n192.0.2.10").assertExists()
+        compose.onNodeWithText("变更后：\n192.0.2.44").assertExists()
+        compose.captureDomainEvidence("existing-review")
         compose.onNodeWithContentDescription("返回").performClick()
         compose.onNodeWithTag("dns-content").performScrollTo().assertTextContains("192.0.2.44")
-        compose.onNodeWithTag("dns-preview").performScrollTo().performClick()
+        compose.captureDomainEvidence("existing-back")
+        compose.onNodeWithTag("dns-preview").assertIsDisplayed().performClick()
         compose.waitUntil(12_000) { m.management.dns.state.value.preparedChange != null }
         compose.onNodeWithTag("dns-preview-confirm").performScrollTo().performClick()
         compose.waitUntil(12_000) {
@@ -1007,7 +1058,8 @@ class WorkerReleasesUiTest {
             state.mode == null && state.pendingTask?.state == com.flarego.core.model.TaskState.SUCCEEDED
         }
         compose.onNodeWithTag("zone-tab-dns").assertIsSelected()
-        compose.onNodeWithTag("dns-record-${record.id}").assertIsDisplayed()
+        compose.onNodeWithTag("dns-record-$recordId").assertIsDisplayed()
+        compose.captureDomainEvidence("existing-result")
         compose.onNodeWithText("192.0.2.44").assertIsDisplayed()
         assertTrue(requests.isEmpty())
         capture("dns-edit-return", wholeWindow = true)

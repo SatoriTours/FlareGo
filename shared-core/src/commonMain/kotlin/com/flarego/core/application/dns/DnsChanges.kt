@@ -4,6 +4,7 @@ import com.flarego.core.application.operations.*
 import com.flarego.core.cloudflare.generated.DnsSchemas
 import com.flarego.core.model.*
 import com.flarego.core.ports.*
+import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlinx.coroutines.CancellationException
@@ -13,7 +14,15 @@ import kotlinx.serialization.json.*
 
 enum class DnsWriteMode { CREATE, PATCH, REPLACE, DELETE }
 data class DnsWriteAction(val scope: ZoneScope, val recordId: String?, val input: DnsRecordInput?, val mode: DnsWriteMode)
-data class PreparedDnsChange(val plan: ChangePlan, val before: DnsRecordDocument?, val input: DnsRecordInput?, val mode: DnsWriteMode)
+@OptIn(ExperimentalAtomicApi::class)
+data class PreparedDnsChange(val plan: ChangePlan, val before: DnsRecordDocument?, val input: DnsRecordInput?, val mode: DnsWriteMode) {
+    // Revocation and dispatch race for the same one-shot permit, independent of receipt publication.
+    private val dispatchAvailable = AtomicBoolean(true)
+    internal fun revokeDispatch() { dispatchAvailable.store(false) }
+    internal fun claimDispatch() {
+        if (!dispatchAvailable.compareAndSet(true, false)) throw inputChanged()
+    }
+}
 data class DnsChangePreview(val mode: DnsWriteMode, val recordName: String, val changedFields: Set<String>, val warnings: List<String>)
 
 /** Inject the app's single P1 issuer/coordinator and an independent live product resolver. */
@@ -57,6 +66,7 @@ class DnsChanges(
         val owner = requireDnsZone(api.zone(scope), scope)
         requireSameLive(live)
         val before = recordId?.let { requireDnsDocument(api.get(scope, it), scope, it, owner.name) }
+        if (before != null) requireDnsUnlocked(before.raw)
         val validated = if (mode == DnsWriteMode.DELETE) null else dnsWriteInput(owner.name, before, frozenInput!!, mode, constraints(scope))
         val action = DnsWriteAction(scope, recordId, validated, mode)
         val target = dnsTarget(action)
@@ -113,9 +123,12 @@ class DnsChanges(
                     } else {
                         val current = observed ?: throw dnsConflict()
                         requireDnsDocument(current, p.action.scope, p.action.recordId!!)
+                        requireDnsUnlocked(current.raw)
                         if (digest(dnsSemanticRecord(current.raw)) != p.prepared.plan.beforeHash) throw dnsConflict()
                     }
                     composed()
+                    // Consume only the issuer's original permit, never a supplied data-class copy.
+                    p.prepared.claimDispatch()
                     admittedSend = true
                 }.also {
                     if (!admittedSend) throw invalidInputFailure()
@@ -183,8 +196,7 @@ class DnsChanges(
                         Reconciliation.Matched(digest(dnsSemanticRecord(actual.raw)))
                     }
                 }
-            } catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { Reconciliation.StillUnknown }
+            } catch (failure: Exception) { dnsReconciliationFailure(failure) }
             requireSameLive(live)
             evidence
         }
@@ -269,6 +281,14 @@ class DnsChanges(
     }
 }
 
+// A denial revokes the displayed snapshot, but proves nothing about the write.
+// Propagate it before the coordinator updates metadata or tries a legacy hash.
+internal fun dnsReconciliationFailure(failure: Exception): Reconciliation {
+    if (failure is CancellationException ||
+        (failure is CloudFailure && failure.code == CloudFailureCode.PERMISSION_REQUIRED)) throw failure
+    return Reconciliation.StillUnknown
+}
+
 internal val DNS_WRITE_KEYS = setOf("dns-records-for-a-zone-create-dns-record", "dns-records-for-a-zone-patch-dns-record", "dns-records-for-a-zone-update-dns-record", "dns-records-for-a-zone-delete-dns-record")
 internal fun dnsActionKey(mode: DnsWriteMode): String = when (mode) {
     DnsWriteMode.CREATE -> "dns-records-for-a-zone-create-dns-record"
@@ -303,6 +323,8 @@ internal fun requireDnsDocument(document: DnsRecordDocument, scope: ZoneScope, i
     if (zoneName != null) {
         val root = zoneName.lowercase().removeSuffix(".")
         if (name != root && !name.endsWith(".$root")) throw scopeMismatchFailure()
+        if ("zone_name" in document.raw && dnsText(document.raw, "zone_name").lowercase().removeSuffix(".") != root)
+            throw scopeMismatchFailure()
     }
     document.raw["zone_id"]?.let { if (it !is JsonPrimitive || !it.isString || it.content != scope.zoneId) throw scopeMismatchFailure() }
     return document.copy(raw = dnsCopy(document.raw))
@@ -375,20 +397,30 @@ internal fun dnsCanonical(value: JsonElement): JsonElement = when (value) {
     is JsonPrimitive -> if (!value.isString && value.doubleOrNull?.isFinite() == true && value.double % 1.0 == 0.0 && value.double >= Long.MIN_VALUE.toDouble() && value.double < Long.MAX_VALUE.toDouble()) JsonPrimitive(value.double.toLong()) else value
 }
 
-private val DNS_READONLY_FIELDS = setOf("id", "proxiable", "created_on", "modified_on", "comment_modified_on", "tags_modified_on", "meta")
+internal val DNS_READONLY_FIELDS = setOf("id", "proxiable", "created_on", "modified_on", "comment_modified_on",
+    "tags_modified_on", "meta", "locked", "zone_id", "zone_name")
+
+internal fun dnsLocked(raw: JsonObject) = "locked" in raw && raw["locked"] != JsonPrimitive(false)
+internal fun requireDnsUnlocked(raw: JsonObject) {
+    if (dnsLocked(raw)) throw dnsUnsupported("供应商已锁定此记录，仅供查看")
+}
+
 internal fun dnsWriteInput(zoneName: String, before: DnsRecordDocument?, input: DnsRecordInput, mode: DnsWriteMode, constraints: DnsConstraints, allowNoop: Boolean = false): DnsRecordInput {
     val method = when (mode) { DnsWriteMode.CREATE -> DnsWriteMethod.POST; DnsWriteMode.PATCH -> DnsWriteMethod.PATCH; DnsWriteMode.REPLACE -> DnsWriteMethod.PUT; else -> throw invalidInputFailure() }
     val type = input.type.trim().uppercase()
     val schema = DnsSchemas.forType(type, method) ?: throw dnsUnsupported("该 DNS 类型仅供查看")
     val local = LocalDnsSchema(schema)
     val properties = local.properties()
+    if (before != null) requireDnsUnlocked(before.raw)
     if (mode == DnsWriteMode.REPLACE && before != null) {
         val oldSchema = DnsSchemas.forType(dnsText(before.raw, "type")) ?: throw dnsUnsupported("无法安全替换未来 DNS 类型")
         val oldLocal = LocalDnsSchema(oldSchema)
         val oldProperties = oldLocal.properties()
         val readonly = DNS_READONLY_FIELDS + if ("data" in oldProperties) setOf("content") else emptySet()
         if ((before.raw.keys - oldProperties.keys - readonly).isNotEmpty()) throw dnsUnsupported("存在未知字段，无法证明 PUT 完整替换不会丢失数据")
-        for (key in listOf("data", "settings")) (before.raw[key] as? JsonObject)?.let { requireKnownNested(oldLocal, oldProperties, key, it) }
+        for (key in listOf("data", "settings")) before.raw[key]?.let {
+            requireKnownNested(oldLocal, oldProperties, key, it as? JsonObject ?: throw dnsUnsupported("嵌套字段结构未知，无法安全替换"))
+        }
     }
     var fields = dnsCopy(input.fields)
     if (mode == DnsWriteMode.PATCH && before != null) {

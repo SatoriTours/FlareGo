@@ -29,12 +29,29 @@ class RegistrarController(
     val account get() = state.value.scope
     @kotlin.concurrent.Volatile private var generation = 0L
     private var directoryRead = 0L
+    private var pendingRenewal: Pair<String, Any>? = null
+
+    /** A browser launch is not a payment receipt. Consume the read-back once, on resume. */
+    fun renewalOpened(name: String) {
+        val owner = account ?: return
+        if (state.value.owned.singleOrNull { it.name == name } == null) return
+        pendingRenewal = name to (context(owner) ?: return)
+    }
+
+    fun resumeRenewal() {
+        val (name, stamp) = pendingRenewal ?: return
+        pendingRenewal = null
+        val owner = account ?: return
+        if (context(owner) == stamp) directory(name)
+    }
+
     private var lastQuery: String? = null
     private var quoteContext: Any? = null
     private val posting = mutableSetOf<Pair<String, String>>()
 
     fun bind(account: AccountScope?) {
         if (account == this.account) return
+        pendingRenewal = null
         generation++; directoryRead++; lastQuery = null; quoteContext = null
         mutable.value = RegistrarSearch(scope = account, unsupported = account != null && !enabled(account),
             consoleUrl = account?.takeIf { !demo(it) && Regex("[0-9a-fA-F]{32}").matches(it.accountId) }

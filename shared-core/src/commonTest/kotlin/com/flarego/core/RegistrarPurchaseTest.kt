@@ -211,6 +211,27 @@ class RegistrarPurchaseTest {
         assertEquals(1, f.posts)
     }
 
+    @Test fun browserReturnReadsOnceAndOnlyForTheSameCredential() = runTest {
+        val f = Fixture(this)
+        f.intent(RegistrarIntent.LoadOwned)
+        val domain = f.ui.state.value.owned.single()
+        f.ui.renewalOpened(domain.name)
+        assertNull(f.ui.state.value.renewalNotice)
+        f.stamp++
+        f.ui.resumeRenewal()
+        runCurrent()
+        assertNull(f.ui.state.value.renewalNotice)
+        f.ui.renewalOpened(domain.name)
+        f.ui.resumeRenewal()
+        runCurrent()
+        assertContains(f.ui.state.value.renewalNotice!!, "到期日未变")
+        f.intent(RegistrarIntent.DemoRenew(domain.name))
+        f.ui.resumeRenewal()
+        runCurrent()
+        assertEquals(domain, f.ui.state.value.owned.single())
+        assertEquals(0, f.posts)
+    }
+
     @Test fun renewalIsComparedOnlyAfterReadAndDnsRequiresTheExactLiveZone() = runTest {
         val f = Fixture(this); f.intent(RegistrarIntent.LoadOwned)
         assertNull(f.ui.state.value.consoleUrl)

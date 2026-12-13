@@ -61,7 +61,7 @@ fun R2CScreen(controller: R2CController, state: R2CUiState, accountLabel: String
                 modifier = Modifier.testTag("rc-tab-metrics"),
             )
         }
-        if (state.loading) LinearProgressIndicator(Modifier.fillMaxWidth().testTag("rc-loading"))
+        if (state.writing || state.preparing) LinearProgressIndicator(Modifier.fillMaxWidth().testTag("rc-loading"))
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 12.dp)) {
             if (state.screen != R2CScreen.METRICS) {
                 Text("目标地区：${state.jurisdiction}（同名桶在不同地区是不同资源）", style = MaterialTheme.typography.bodySmall)

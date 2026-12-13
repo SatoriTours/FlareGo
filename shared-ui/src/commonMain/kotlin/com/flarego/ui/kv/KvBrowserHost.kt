@@ -47,9 +47,9 @@ fun KvBrowserHost(browser:KvBrowser,account:AccountScope?,backEnabled:Boolean=tr
     val directoryPosition = androidx.compose.foundation.lazy.rememberLazyListState()
     val namespacePosition = androidx.compose.foundation.lazy.rememberLazyListState()
     Column(Modifier.fillMaxSize().testTag("kv-browser")){
-        if(s.context?.account!=account||account==null){Text("正在绑定当前账号的 KV…",Modifier.padding(16.dp));return@Column}
+        if(s.context?.account!=account||account==null)return@Column
         com.flarego.ui.ReadStatus(s.observedAtMs,s.fromCache,s.loading)
-        if((s.loading && s.observedAtMs==null)||s.writing)LinearProgressIndicator(Modifier.fillMaxWidth())
+        if(s.writing)LinearProgressIndicator(Modifier.fillMaxWidth())
         LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(horizontal=12.dp).testTag("kv-content"),
             state = if (s.namespace == null) directoryPosition else namespacePosition, verticalArrangement=Arrangement.spacedBy(10.dp),contentPadding=PaddingValues(vertical=12.dp)){
             if (s.namespace != null) item{

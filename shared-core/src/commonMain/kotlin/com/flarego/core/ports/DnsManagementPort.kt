@@ -18,7 +18,8 @@ interface DnsManagementPort {
     suspend fun batch(scope: ZoneScope, input: DnsBatchInput): DnsBatchOutcome = throw com.flarego.core.model.batchUnavailable()
 }
 
-/** Trusted typed adapter: all suspending ownership/preflight reads precede the final guard. */
+/** The adapter calls beforeSend synchronously at dispatch, after ownership reads,
+ * credential renewal and IO queueing. An exception there must prevent the send. */
 interface DnsManagementSession : DnsManagementPort {
     suspend fun zone(scope: ZoneScope): ZoneDetails
     suspend fun write(action: DnsWriteAction, beforeSend: (DnsRecordDocument?) -> Unit): ExecutionReceipt

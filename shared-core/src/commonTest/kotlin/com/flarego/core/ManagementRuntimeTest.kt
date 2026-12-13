@@ -23,6 +23,7 @@ class ManagementRuntimeTest {
     private inner class Harness(val scope: TestScope, val cache:com.flarego.core.application.cache.ReadSnapshotStore?=null) {
         var state = AppState(listOf(connection),connection, page = Page.DNS, domain = Domain("zone","untrusted-parent.test","active",connection.id))
         var epoch = 0L; var revision = 0L; var ids = 0
+        var nowMs = 100L
         val tasks = linkedMapOf<String,OperationTask>()
         val store = object : OperationStore {
             override fun get(id:String) = tasks[id]
@@ -33,10 +34,13 @@ class ManagementRuntimeTest {
         }
         var zoneRow = details()
         var rows = listOf(record())
+        var lastPage: PageRequest? = null
         var next: PageToken? = null
         var failRead = false
         var writes = 0
         var beforeRead: suspend () -> Unit = {}
+        var beforeGet: suspend () -> Unit = {}
+        var beforeList: suspend () -> Unit = {}
         var acquire: suspend () -> Unit = {}
         var beforeWrite: suspend () -> Unit = {}
         var afterWrite: suspend () -> Unit = {}
@@ -44,8 +48,11 @@ class ManagementRuntimeTest {
         private val api = object : DnsManagementSession, ZoneManagementSession {
             override suspend fun zone(scope:ZoneScope):ZoneDetails { beforeRead(); if(failRead) throw CloudFailure(CloudFailureCode.NOT_FOUND,"safe read failure"); return zoneRow }
             override suspend fun get(scope:ZoneScope) = zone(scope)
-            override suspend fun list(scope:ZoneScope,filter:DnsFilter,page:PageRequest):CloudPage<DnsRecordDocument> { beforeRead(); if(failRead) throw CloudFailure(CloudFailureCode.NOT_FOUND,"safe read failure"); return CloudPage(rows,next,rows.size.toLong()) }
-            override suspend fun get(scope:ZoneScope,recordId:String) = rows.singleOrNull { it.id == recordId } ?: throw CloudFailure(CloudFailureCode.NOT_FOUND,"missing")
+            override suspend fun list(scope:ZoneScope,filter:DnsFilter,page:PageRequest):CloudPage<DnsRecordDocument> { lastPage = page; beforeRead(); beforeList(); if(failRead) throw CloudFailure(CloudFailureCode.NOT_FOUND,"safe read failure"); return CloudPage(rows,next,rows.size.toLong()) }
+            override suspend fun get(scope:ZoneScope,recordId:String): DnsRecordDocument {
+                beforeGet()
+                return rows.singleOrNull { it.id == recordId } ?: throw CloudFailure(CloudFailureCode.NOT_FOUND,"missing")
+            }
             override suspend fun list(account:AccountScope,page:PageRequest):CloudPage<ZoneDetails> { beforeRead(); if(failRead) throw CloudFailure(CloudFailureCode.NOT_FOUND,"safe read failure"); return CloudPage(listOf(zoneRow),next,1) }
             override suspend fun create(scope:ZoneScope,input:DnsRecordInput):DnsRecordDocument = error("use guarded write")
             override suspend fun patch(scope:ZoneScope,recordId:String,fields:JsonObject):DnsRecordDocument = error("use guarded write")
@@ -75,7 +82,7 @@ class ManagementRuntimeTest {
                 try { afterWrite() } catch(_:Exception) { return ExecutionReceipt.Unknown() }; return ExecutionReceipt.Completed()
             }
         }
-        fun runtime():AppOperationRuntime = AppOperationRuntime(scope.backgroundScope,store,StandardTestDispatcher(scope.testScheduler),{state},{epoch},{revision},SessionFactory { DemoSession(it) },FingerprintPort { bytes -> MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) } },OperationClock { 100 }, OperationIds { "plan-${++ids}" },{},ManagementSessionFactory { acquire();ManagementServices(api,api) },readCache=cache)
+        fun runtime():AppOperationRuntime = AppOperationRuntime(scope.backgroundScope,store,StandardTestDispatcher(scope.testScheduler),{state},{epoch},{revision},SessionFactory { DemoSession(it) },FingerprintPort { bytes -> MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) } },OperationClock { nowMs }, OperationIds { "plan-${++ids}" },{},ManagementSessionFactory { acquire();ManagementServices(api,api) },readCache=cache)
         val runtime by lazy { runtime() }
         val dns get() = runtime.management.dns
         val zones get() = runtime.management.zones
@@ -143,6 +150,83 @@ class ManagementRuntimeTest {
         h.state=h.state.copy(selected=Connection("other","Other","other"));h.epoch++;h.dns.onIntent(DnsIntent.Clear);gate.complete(Unit);runCurrent()
         assertNull(h.dns.state.value.scope);assertNull(h.dns.state.value.zoneName);assertTrue(h.dns.state.value.rows.isEmpty())
     }
+    private fun snapshotDisk(): com.flarego.core.application.cache.ReadSnapshotStore {
+        val cache = mutableMapOf<String, com.flarego.core.application.cache.ReadSnapshot>()
+        return object : com.flarego.core.application.cache.ReadSnapshotStore {
+            override suspend fun read(account: AccountScope, key: String) = cache[key]
+            override suspend fun write(account: AccountScope, key: String,
+                value: com.flarego.core.application.cache.ReadSnapshot, isCurrent: () -> Boolean) {
+                if (isCurrent()) cache[key] = value
+            }
+            override suspend fun removeConnection(connectionId: String) { cache.clear() }
+        }
+    }
+
+    @Test fun deniedAppendHidesOldRowsAndDetailUntilFreshFirstPageSucceeds() = runTest {
+        val disk = snapshotDisk()
+        val h = Harness(this, disk)
+        h.next = PageToken.Number(2)
+        h.load(); runCurrent()
+        h.dns.onIntent(DnsIntent.Open("one")); runCurrent()
+        assertNotNull(h.dns.state.value.detail)
+        h.beforeRead = { throw CloudFailure(CloudFailureCode.PERMISSION_REQUIRED, "denied") }
+        h.dns.onIntent(DnsIntent.LoadMore); runCurrent()
+        fun assertDenied() {
+            val s = h.dns.state.value
+            assertTrue(s.readPermissionDenied)
+            assertTrue(s.rows.isEmpty() && s.records.isEmpty())
+            assertNull(s.detail); assertNull(s.selected); assertNull(s.next); assertNull(s.mode)
+        }
+        assertDenied()
+        val gate = CompletableDeferred<Unit>()
+        h.beforeRead = { gate.await() }
+        h.failRead = true
+        h.dns.onIntent(DnsIntent.Ensure(zone)); runCurrent()
+        assertTrue(h.dns.state.value.loading); assertDenied()
+        h.dns.onIntent(DnsIntent.Open("one"))
+        h.dns.onIntent(DnsIntent.BeginCreate())
+        gate.complete(Unit); runCurrent()
+        assertFalse(h.dns.state.value.loading); assertDenied()
+        h.dns.onIntent(DnsIntent.Clear)
+        h.dns.onIntent(DnsIntent.Ensure(zone))
+        assertDenied()
+        runCurrent()
+        assertDenied()
+        val cold = Harness(this, disk)
+        cold.failRead = true
+        cold.load(); runCurrent()
+        assertTrue(cold.dns.state.value.rows.isEmpty())
+        h.rows = listOf(record("fresh"))
+        h.failRead = false
+        h.dns.onIntent(DnsIntent.Load(zone, page = PageRequest(token = PageToken.Number(2)))); runCurrent()
+        assertNull(assertNotNull(h.lastPage).token)
+        assertFalse(h.dns.state.value.readPermissionDenied)
+        assertEquals(listOf("fresh"), h.dns.state.value.rows.map { it.id })
+    }
+
+    @Test fun deniedPreviewReadDropsEditorAndPreviousSnapshot() = runTest {
+        val h = Harness(this)
+        h.load(); runCurrent()
+        h.dns.onIntent(DnsIntent.BeginEdit("one")); runCurrent()
+        h.beforeRead = { throw CloudFailure(CloudFailureCode.PERMISSION_REQUIRED, "denied") }
+        h.previewPatch(); runCurrent()
+        val denied = h.dns.state.value
+        assertTrue(denied.readPermissionDenied && denied.rows.isEmpty())
+        assertNull(denied.mode); assertNull(denied.draft); assertNull(denied.detail)
+        assertNull(denied.preparedChange); assertEquals(0, h.writes)
+    }
+
+    @Test fun deniedDetailCannotBeReopenedFromOldRows() = runTest {
+        val h = Harness(this)
+        h.load(); runCurrent()
+        h.beforeRead = { throw CloudFailure(CloudFailureCode.PERMISSION_REQUIRED, "denied") }
+        h.dns.onIntent(DnsIntent.Open("one")); runCurrent()
+        assertTrue(h.dns.state.value.readPermissionDenied)
+        assertTrue(h.dns.state.value.rows.isEmpty())
+        h.dns.onIntent(DnsIntent.BeginEdit("one")); runCurrent()
+        assertNull(h.dns.state.value.mode)
+    }
+
     @Test fun paginationAppendsAndErrorsLeaveExistingRowsAvailable() = runTest {
         val h=Harness(this);h.next=PageToken.Number(2);h.load();runCurrent()
         h.rows=listOf(record("two"));h.next=null;h.dns.onIntent(DnsIntent.LoadMore);runCurrent()
@@ -204,6 +288,7 @@ class ManagementRuntimeTest {
         h.rows=listOf(record(fields=obj("""{"content":"192.0.2.2","ttl":60,"comment":"external"}""")))
         h.confirm();runCurrent()
         assertEquals(0,h.writes);assertTrue(h.dns.state.value.error.orEmpty().contains("CONFLICT"))
+        assertFalse(h.dns.state.value.submitting)
         assertEquals(TaskState.ACTION_REQUIRED,h.tasks.values.single().state)
     }
     @Test fun deleteRequiresFreshTypedNameAndActivationOnlyPreviews() = runTest {
@@ -220,7 +305,201 @@ class ManagementRuntimeTest {
         h.zones.onIntent(ZoneIntent.Preview(ZoneAction.Edit(zone,ZoneEditInput(paused=true))));runCurrent()
         assertNull(h.zones.state.value.preparedChange);assertNotNull(h.zones.state.value.error)
         h.dns.onIntent(DnsIntent.Cancel);gate.complete(Unit);runCurrent();assertEquals(1,h.writes)
+        assertFalse(h.dns.state.value.submitting);assertNull(h.dns.state.value.mode)
+        assertEquals(TaskState.SUCCEEDED, h.dns.state.value.pendingTask?.state)
     }
+    @Test fun submittedWriteCannotBeDiscardedOrSentTwiceAndUnknownStillReconciles() = runTest {
+        val h = Harness(this)
+        h.load(); runCurrent(); h.previewPatch(); runCurrent()
+        val p = h.dns.state.value.preparedChange!!
+        val gate = CompletableDeferred<Unit>()
+        h.afterWrite = { gate.await(); error("lost receipt") }
+        h.confirm(); runCurrent()
+        assertTrue(h.dns.state.value.submitting)
+        assertFalse(h.dns.state.value.loading)
+        assertEquals(1, h.writes)
+        listOf(DnsIntent.Cancel, DnsIntent.BackToDraft, DnsIntent.CloseDetail, DnsIntent.Clear,
+            DnsIntent.DraftInvalidated, DnsIntent.Ensure(zone), DnsIntent.Load(zone),
+            DnsIntent.Confirm(p.id, p.revision)).forEach(h.dns::onIntent)
+        assertEquals(p.revision, h.dns.state.value.revision)
+        gate.complete(Unit); runCurrent()
+        assertFalse(h.dns.state.value.submitting)
+        val task = assertNotNull(h.dns.state.value.pendingTask)
+        assertEquals(TaskState.UNKNOWN, task.state)
+        h.dns.onIntent(DnsIntent.Reconcile(task.id)); runCurrent()
+        val settled = h.dns.state.value
+        assertEquals(TaskState.SUCCEEDED, settled.pendingTask?.state)
+        assertNull(settled.mode); assertNull(settled.draft)
+        assertEquals("edited", settled.rows.single().fields["comment"]?.jsonPrimitive?.content)
+        assertEquals(1, h.writes)
+    }
+
+    private fun TestScope.submitUnknown(h: Harness, create: Boolean = false): String {
+        h.load(); runCurrent()
+        assertEquals("one", h.dns.state.value.rows.single().id)
+        if (create) {
+            val input = DnsRecordInput("A", "new.example.com", obj("""{"content":"192.0.2.2"}"""))
+            h.dns.onIntent(DnsIntent.Preview(input, DnsWriteMode.CREATE))
+        } else {
+            h.dns.onIntent(DnsIntent.BeginEdit("one")); runCurrent()
+            h.previewPatch()
+        }
+        runCurrent()
+        h.afterWrite = { error("lost receipt") }
+        h.confirm(); runCurrent()
+        val task = assertNotNull(h.dns.state.value.pendingTask)
+        assertEquals(TaskState.UNKNOWN, task.state)
+        return task.id
+    }
+
+    @Test fun reconcileDeniedByProviderHidesRowsAndInvalidatesDiskWithoutSettlingOrResending() = runTest {
+        for (endpoint in listOf("zone", "get", "list", "legacy-get")) {
+            val disk = snapshotDisk()
+            val h = Harness(this, disk)
+            val id = submitUnknown(h, create = endpoint == "list")
+            val snapshots = com.flarego.core.application.cache.ManagementSnapshots(disk)
+            assertNotNull(snapshots.dns(zone, 100))
+            fun denied(): Nothing = throw CloudFailure(CloudFailureCode.PERMISSION_REQUIRED, "denied")
+            when (endpoint) {
+                "zone" -> h.beforeRead = { denied() }
+                "get" -> h.beforeGet = { denied() }
+                "list" -> h.beforeList = { denied() }
+                "legacy-get" -> {
+                    var reads = 0
+                    h.beforeGet = {
+                        if (++reads == 1) throw CloudFailure(CloudFailureCode.UNAVAILABLE, "offline")
+                        denied()
+                    }
+                }
+            }
+            h.dns.onIntent(DnsIntent.Reconcile(id)); runCurrent()
+            h.dns.onIntent(DnsIntent.Cancel)
+            val hidden = h.dns.state.value
+            assertTrue(hidden.readPermissionDenied, endpoint)
+            assertTrue(hidden.records.isEmpty() && hidden.rows.isEmpty())
+            assertNull(hidden.selected); assertNull(hidden.detail); assertNull(hidden.draft); assertNull(hidden.mode)
+            assertEquals(TaskState.UNKNOWN, hidden.pendingTask?.state)
+            assertNull(snapshots.dns(zone, 100))
+            h.failRead = true; h.beforeRead = {}
+            h.dns.onIntent(DnsIntent.Clear)
+            h.dns.onIntent(DnsIntent.Ensure(zone)); runCurrent()
+            assertTrue(h.dns.state.value.readPermissionDenied && h.dns.state.value.rows.isEmpty())
+            val cold = h.runtime().management.dns
+            cold.onIntent(DnsIntent.Ensure(zone)); runCurrent()
+            assertTrue(cold.state.value.rows.isEmpty())
+            assertEquals(TaskState.UNKNOWN, h.tasks.getValue(id).state)
+            assertEquals(1, h.writes)
+        }
+    }
+
+    @Test fun reconcileNetworkFailureRemainsUnknownAndLaterSuccessKeepsAnotherDraft() = runTest {
+        val h = Harness(this)
+        val id = submitUnknown(h)
+        h.beforeGet = { throw CloudFailure(CloudFailureCode.UNAVAILABLE, "offline") }
+        h.dns.onIntent(DnsIntent.Reconcile(id)); runCurrent()
+        assertEquals(TaskState.UNKNOWN, h.tasks.getValue(id).state)
+        assertFalse(h.dns.state.value.readPermissionDenied)
+        assertEquals("one", h.dns.state.value.rows.single().id)
+        h.beforeGet = {}
+        h.dns.onIntent(DnsIntent.Cancel)
+        h.dns.onIntent(DnsIntent.BeginCreate("TXT"))
+        val draft = assertNotNull(h.dns.state.value.draft)
+        h.dns.onIntent(DnsIntent.Reconcile(id)); runCurrent()
+        assertEquals(TaskState.SUCCEEDED, h.tasks.getValue(id).state)
+        assertEquals(draft, h.dns.state.value.draft)
+        assertEquals(DnsWriteMode.CREATE, h.dns.state.value.mode)
+        assertEquals(1, h.writes)
+    }
+
+    @Test fun cancelDuringReconcileCannotHideDenialOrLetAnInFlightListRestoreOldRows() = runTest {
+        val disk = snapshotDisk()
+        val h = Harness(this, disk)
+        val id = submitUnknown(h)
+        val deny = CompletableDeferred<Unit>()
+        h.beforeGet = { deny.await(); throw CloudFailure(CloudFailureCode.PERMISSION_REQUIRED, "denied") }
+        h.dns.onIntent(DnsIntent.Reconcile(id)); runCurrent()
+        assertTrue(h.dns.state.value.loading)
+        h.dns.onIntent(DnsIntent.Cancel)
+        assertNull(h.dns.state.value.mode)
+        val list = CompletableDeferred<Unit>()
+        h.beforeList = { list.await() }
+        h.load(); runCurrent()
+        assertTrue(h.dns.state.value.loading)
+        deny.complete(Unit); runCurrent()
+        assertTrue(h.dns.state.value.readPermissionDenied)
+        list.complete(Unit); runCurrent()
+        val denied = h.dns.state.value
+        assertTrue(denied.readPermissionDenied && denied.rows.isEmpty() && denied.records.isEmpty())
+        assertNull(denied.detail); assertNull(denied.selected); assertNull(denied.draft)
+        assertNull(com.flarego.core.application.cache.ManagementSnapshots(disk).dns(zone, 100))
+        h.dns.onIntent(DnsIntent.Clear); h.failRead = true
+        h.dns.onIntent(DnsIntent.Ensure(zone)); runCurrent()
+        assertTrue(h.dns.state.value.readPermissionDenied && h.dns.state.value.rows.isEmpty())
+        assertEquals(TaskState.UNKNOWN, h.tasks.getValue(id).state)
+        assertEquals(1, h.writes)
+    }
+
+    @Test fun staleReconcileDenialCannotOverrideChangedCredentialsZoneOrNewerAuthorizedList() = runTest {
+        for (change in listOf("credentials", "zone", "authorized")) {
+            val disk = snapshotDisk()
+            val h = Harness(this, disk)
+            val id = submitUnknown(h)
+            val gate = CompletableDeferred<Unit>()
+            h.beforeGet = { gate.await(); throw CloudFailure(CloudFailureCode.PERMISSION_REQUIRED, "denied") }
+            h.dns.onIntent(DnsIntent.Reconcile(id)); runCurrent()
+            h.dns.onIntent(DnsIntent.Cancel)
+            val target = if (change == "zone") ZoneScope(account, "other") else zone
+            if (change == "credentials") h.revision++
+            h.zoneRow = details(target)
+            h.rows = listOf(record("fresh").copy(scope = target))
+            h.dns.onIntent(DnsIntent.Load(target)); runCurrent()
+            assertEquals("fresh", h.dns.state.value.rows.single().id)
+            gate.complete(Unit); runCurrent()
+            assertFalse(h.dns.state.value.readPermissionDenied, change)
+            assertEquals(target, h.dns.state.value.scope)
+            assertEquals("fresh", h.dns.state.value.rows.single().id)
+            assertEquals("fresh", com.flarego.core.application.cache.ManagementSnapshots(disk)
+                .dns(target, 100)?.rows?.single()?.id)
+            assertEquals(TaskState.UNKNOWN, h.tasks.getValue(id).state)
+            assertEquals(1, h.writes)
+        }
+    }
+
+    @Test fun lateReconcileDenialDoesNotClearAnotherSelectionOrItsCache() = runTest {
+        val disk = snapshotDisk()
+        val h = Harness(this, disk)
+        val id = submitUnknown(h)
+        val gate = CompletableDeferred<Unit>()
+        h.beforeGet = { gate.await(); throw CloudFailure(CloudFailureCode.PERMISSION_REQUIRED, "denied") }
+        h.dns.onIntent(DnsIntent.Reconcile(id)); runCurrent()
+        assertTrue(h.dns.state.value.loading)
+        h.epoch++
+        h.state = h.state.copy(selected = Connection("other", "Other", "other"))
+        h.dns.onIntent(DnsIntent.Clear)
+        gate.complete(Unit); runCurrent()
+        assertNull(h.dns.state.value.scope)
+        assertFalse(h.dns.state.value.readPermissionDenied)
+        assertNotNull(com.flarego.core.application.cache.ManagementSnapshots(disk).dns(zone, 100))
+        assertEquals(TaskState.UNKNOWN, h.tasks.getValue(id).state)
+        assertEquals(1, h.writes)
+    }
+
+    @Test fun submittedWriteDoesNotPublishAfterAccountSwitch() = runTest {
+        val h = Harness(this)
+        h.load(); runCurrent(); h.previewPatch(); runCurrent()
+        val gate = CompletableDeferred<Unit>()
+        h.afterWrite = { gate.await() }
+        h.confirm(); runCurrent()
+        h.epoch++
+        h.state = h.state.copy(selected = Connection("other", "Other", "other"))
+        h.dns.onIntent(DnsIntent.Clear)
+        gate.complete(Unit); runCurrent()
+        assertNull(h.dns.state.value.scope)
+        assertFalse(h.dns.state.value.submitting)
+        assertNull(h.dns.state.value.pendingTask)
+        assertEquals(1, h.writes)
+    }
+
     @Test fun removalAndLateWriteCannotRecreateMetadata() = runTest {
         val h=Harness(this);h.load();runCurrent();h.previewPatch();runCurrent()
         val gate=CompletableDeferred<Unit>();h.afterWrite={gate.await()};h.confirm();runCurrent()
@@ -286,7 +565,45 @@ class ManagementRuntimeTest {
         val gate=CompletableDeferred<Unit>();h.beforeWrite={gate.await()};h.confirm();runCurrent()
         h.dns.onIntent(DnsIntent.DraftInvalidated);gate.complete(Unit);runCurrent()
         assertEquals(0,h.writes);assertNotEquals(TaskState.SUCCEEDED,h.tasks.values.single().state)
+        assertFalse(h.dns.state.value.submitting)
+        assertNull(h.dns.state.value.preparedChange)
+        assertEquals(TaskState.ACTION_REQUIRED, h.tasks.values.single().state)
     }
+
+    @Test fun onlyRealDraftChangesRevokeAnUnspentSendAndFreshPreviewGetsItsOwnPermit() = runTest {
+        val h = Harness(this)
+        h.load(); runCurrent(); h.previewPatch(); runCurrent()
+        val first = assertNotNull(h.dns.state.value.preparedChange)
+        val preflight = CompletableDeferred<Unit>()
+        h.beforeWrite = { preflight.await() }
+        h.confirm(); runCurrent()
+        val changed = patch.copy(fields = obj("""{"comment":"new draft"}"""))
+        h.dns.onIntent(DnsIntent.DraftChanged(changed))
+        preflight.complete(Unit); runCurrent()
+        assertEquals(0, h.writes)
+        assertEquals(TaskState.ACTION_REQUIRED, h.tasks.getValue(first.id).state)
+
+        h.nowMs++
+        h.dns.onIntent(DnsIntent.Preview(changed, DnsWriteMode.PATCH, "one")); runCurrent()
+        val fresh = assertNotNull(h.dns.state.value.preparedChange)
+        val before = CompletableDeferred<Unit>()
+        val after = CompletableDeferred<Unit>()
+        h.beforeWrite = { before.await() }; h.afterWrite = { after.await() }
+        h.confirm(); runCurrent()
+        h.dns.onIntent(DnsIntent.Cancel)
+        h.dns.onIntent(DnsIntent.BackToDraft)
+        h.dns.onIntent(DnsIntent.Confirm(fresh.id, fresh.revision))
+        assertEquals(0, h.writes)
+        before.complete(Unit); runCurrent()
+        assertEquals(1, h.writes)
+        h.dns.onIntent(DnsIntent.DraftChanged(patch))
+        after.complete(Unit); runCurrent()
+        assertEquals(TaskState.SUCCEEDED, h.dns.state.value.pendingTask?.state)
+        assertEquals(fresh.id, h.dns.state.value.pendingTask?.id)
+        assertEquals("new draft", h.dns.state.value.rows.single().fields["comment"]?.jsonPrimitive?.content)
+        assertEquals(1, h.writes)
+    }
+
     @Test fun changingProviderDeleteNameResetsTypedDraftAndRequiresNewPreview() = runTest {
         val h=Harness(this);h.zones.onIntent(ZoneIntent.Load(account));runCurrent();h.zones.onIntent(ZoneIntent.BeginDelete(zone));runCurrent()
         val revision=h.zones.state.value.editorRevision

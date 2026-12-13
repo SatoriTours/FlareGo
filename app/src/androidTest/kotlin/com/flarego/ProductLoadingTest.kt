@@ -212,7 +212,7 @@ class ProductLoadingTest {
         val providerRecord="""{"id":"dns-record","type":"A","name":"www.zone.example","content":"192.0.2.1","ttl":1,"proxied":false}"""
         compose.runOnIdle {
             val app=InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as Application
-            val m=FlareGoViewModel(app) { HttpTransport { r ->
+            val m=FlareGoViewModel(app) { dnsFixtureTransport { r ->
                 requests+="${r.method} ${r.path}"
                 val result=when {
                     r.path=="/accounts/${connection.accountId}" -> """{"id":"${connection.accountId}","name":"Account"}"""

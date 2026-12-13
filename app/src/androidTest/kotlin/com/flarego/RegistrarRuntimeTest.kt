@@ -1,6 +1,10 @@
 package com.flarego
 
 import android.app.Application
+import android.content.Context
+import android.content.ContextWrapper
+import android.database.DatabaseErrorHandler
+import android.database.sqlite.SQLiteDatabase
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewModelScope
@@ -11,15 +15,67 @@ import kotlinx.coroutines.launch
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
+import java.io.Closeable
+import java.io.File
+import java.nio.file.Files
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
+
+/** SQLiteOpenHelper can resolve the path directly or ask Context to open the database. */
+private class JournalTestContext :
+    ContextWrapper(InstrumentationRegistry.getInstrumentation().targetContext), Closeable {
+    val directory = Files.createTempDirectory(cacheDir.toPath(), "registrar-test-").toFile().canonicalFile
+    private val names = setOf("registrar.db", "demo-registrar.db")
+
+    override fun getApplicationContext(): Context = this
+
+    override fun getDatabasePath(name: String): File {
+        require(name in names) { "Unexpected journal database" }
+        return File(directory, name)
+    }
+
+    override fun openOrCreateDatabase(name: String, mode: Int, factory: SQLiteDatabase.CursorFactory?) =
+        openOrCreateDatabase(name, mode, factory, null)
+
+    override fun openOrCreateDatabase(
+        name: String, mode: Int, factory: SQLiteDatabase.CursorFactory?, errorHandler: DatabaseErrorHandler?,
+    ): SQLiteDatabase = super.openOrCreateDatabase(getDatabasePath(name).absolutePath, mode, factory, errorHandler)
+
+    override fun deleteDatabase(name: String) = SQLiteDatabase.deleteDatabase(getDatabasePath(name))
+
+    override fun close() {
+        names.forEach { deleteDatabase(it) }
+        check(directory.delete()) { "Journal test directory not empty" }
+    }
+}
 
 /** Test-owned identifiers, synthetic transport only. Run on the designated isolated Android device. */
 class RegistrarRuntimeTest {
     @get:Rule val compose = createComposeRule()
 
-    @Test fun durableBarrierSurvivesReopeningAndReconnectButCannotCrossDemoDatabase() {
-        val context = InstrumentationRegistry.getInstrumentation().context
+    @Test fun journalPathsStayInsideEachFixture() {
+        val directory = JournalTestContext().use { context ->
+            assertEquals(context.cacheDir.canonicalFile, context.directory.parentFile)
+            for ((demo, name) in listOf(false to "registrar.db", true to "demo-registrar.db")) {
+                val expected = File(context.directory, name)
+                assertEquals(expected, context.getDatabasePath(name).canonicalFile)
+                assertFalse(expected.exists())
+                AndroidRegistrarJournal(context, demo).use {
+                    assertEquals(expected, File(it.writableDatabase.path).canonicalFile)
+                }
+                context.openOrCreateDatabase(name, Context.MODE_PRIVATE, null).use {
+                    assertEquals(expected, File(it.path).canonicalFile)
+                }
+                context.openOrCreateDatabase(name, Context.MODE_PRIVATE, null, null).use {
+                    assertEquals(expected, File(it.path).canonicalFile)
+                }
+            }
+            context.directory
+        }
+        assertFalse(directory.exists())
+    }
+
+    @Test fun durableBarrierSurvivesReopeningAndReconnectButCannotCrossDemoDatabase() = JournalTestContext().use { context ->
         val id = UUID.randomUUID().toString()
         val a = AccountScope("fixture-one", id)
         val b = AccountScope("fixture-two", id)
@@ -39,8 +95,7 @@ class RegistrarRuntimeTest {
         AndroidRegistrarJournal(context, true).use { assertFalse(it.orders(a).containsKey(domain)) }
     }
 
-    @Test fun validationFailureInsideOrAfterCommitReleasesOnlyTheUnsentPurchase() {
-        val context = InstrumentationRegistry.getInstrumentation().context
+    @Test fun validationFailureInsideOrAfterCommitReleasesOnlyTheUnsentPurchase() = JournalTestContext().use { context ->
         val a = AccountScope("local", UUID.randomUUID().toString())
         for (failurePoint in 1..2) {
             val name = "unsent-$failurePoint.example"

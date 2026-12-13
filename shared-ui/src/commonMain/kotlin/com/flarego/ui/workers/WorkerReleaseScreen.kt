@@ -73,12 +73,11 @@ internal fun WorkerReleaseScreen(
                         Muted("部署于 ${current.createdOn}")
                     }
                     state.deployments.value != null -> Text(if (lastKnown) "上次读取时尚无部署" else "尚无部署")
-                    pending -> Muted("正在读取 Cloudflare…")
+                    pending -> Unit
                     else -> Muted("未能确认当前分配")
                 }
             }
         }
-        if (active.loading) item("loading") { LinearProgressIndicator(Modifier.fillMaxWidth()) }
         if (active.error != null && !active.appendFailed) item("error") { ReleaseError(active) { browser.load() } }
         if (!deploymentList && state.deployments.error != null) item("traffic-error") {
             ReleaseError(state.deployments) { browser.load(tab = WorkerTab.DEPLOYMENTS) }
@@ -156,7 +155,6 @@ internal fun WorkerReleaseScreen(
 
 @Composable
 private fun DetailRead(read: ReleaseRead<*>, reload: () -> Unit) {
-    if (read.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
     if (read.error != null) ReleaseError(read, reload)
     else if (read.value != null) TextButton(onClick = reload, enabled = !read.loading) { Text("刷新详情") }
 }

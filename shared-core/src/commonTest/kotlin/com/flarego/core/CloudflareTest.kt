@@ -1,6 +1,8 @@
 package com.flarego.core
 
 import com.flarego.core.cloudflare.*
+import com.flarego.core.application.operations.*
+import com.flarego.core.ports.CloudSession
 import com.flarego.core.model.*
 import kotlin.test.*
 import kotlinx.coroutines.test.runTest
@@ -101,13 +103,38 @@ class CloudflareTest {
         assertFalse(result.notices.joinToString().contains("SECRET"))
     }
 
+    @Test fun legacyDnsRequiresDispatchCapabilityAndChecksAfterTransportWait() = runTest {
+        val zone = ZoneScope(AccountScope(connection.id, connection.accountId), "zone")
+        val command = DnsWriteCommand(DnsOperationLifecycle.ACTION_PATCH, zone, ResourceRef(zone, "dns_record", "r"),
+            "r", DnsDraft("A", "www.example.com", "192.0.2.1"), null, null, "a".repeat(64), 1)
+        var writes = 0
+        var current = true
+        val guarded = CloudflareSession(connection, object : DispatchGuardedTransport {
+            override suspend fun execute(request: HttpRequest): HttpResponse = error("unguarded send")
+            override suspend fun executeAtDispatch(request: HttpRequest, beforeDispatch: () -> Unit): HttpResponse {
+                current = false
+                beforeDispatch()
+                writes++
+                return ok("{}")
+            }
+        })
+        val legacy = LegacyDnsReceiptSource { guarded }
+        assertIs<ExecutionReceipt.NotDispatched>(legacy.write(command) { check(current) })
+        assertFalse(current)
+        val unsupported = object : CloudSession by guarded {
+            override suspend fun save(zoneId: String, recordId: String?, draft: DnsDraft) { writes++ }
+        }
+        assertIs<ExecutionReceipt.NotDispatched>(LegacyDnsReceiptSource { unsupported }.write(command) {})
+        assertEquals(0, writes)
+    }
+
     @Test
     fun dnsPatchUsesJsonAndSpecifiedRecord() = runTest {
         var request: HttpRequest? = null
         val api =
             CloudflareSession(
                 connection,
-                HttpTransport { r ->
+                fixtureDispatch { r ->
                     request = r
                     ok("{}")
                 },
@@ -143,7 +170,7 @@ class CloudflareTest {
 
     @Test
     fun serverFailureDuringWriteIsUncertain() = runTest {
-        val api = CloudflareSession(connection, HttpTransport { HttpResponse(503, "SECRET") })
+        val api = CloudflareSession(connection, fixtureDispatch { HttpResponse(503, "SECRET") })
         val exception = assertFailsWith<CloudException> { api.delete("zone", "record") }
         assertTrue(exception.uncertain)
         assertFalse(exception.message!!.contains("SECRET"))
@@ -152,7 +179,7 @@ class CloudflareTest {
     @Test
     fun malformedSuccessfulWriteIsUncertain() = runTest {
         val api =
-            CloudflareSession(connection, HttpTransport { HttpResponse(200, "unexpected html") })
+            CloudflareSession(connection, fixtureDispatch { HttpResponse(200, "unexpected html") })
         assertTrue(
             assertFailsWith<CloudException> {
                     api.save("zone", null, DnsDraft("A", "example.com", "192.0.2.1"))
@@ -167,7 +194,7 @@ class CloudflareTest {
             val api =
                 CloudflareSession(
                     connection,
-                    HttpTransport { HttpResponse(200, """{"success":$success}""") },
+                    fixtureDispatch { HttpResponse(200, """{"success":$success}""") },
                 )
             assertTrue(assertFailsWith<CloudException> { api.delete("zone", "record") }.uncertain)
         }

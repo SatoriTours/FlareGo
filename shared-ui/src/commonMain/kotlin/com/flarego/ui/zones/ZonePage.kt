@@ -88,7 +88,7 @@ private fun ZonePageContent(
     val isDirectoryList = account != null && prepared == null && !(editorMode != null && !blocked) && selected == null
     Column(modifier.fillMaxSize()) {
         if (state.demo) Text("示例 · 未调用云 API", Modifier.padding(horizontal = 20.dp, vertical = 6.dp).testTag("zone-demo-notice"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
-        if (!isDirectoryList && state.loading && state.observedAtMs == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (state.loading && (editorMode != null || prepared != null)) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (!isDirectoryList) state.error?.let { Text(it, Modifier.padding(horizontal = 20.dp, vertical = 8.dp).testTag("zone-page-error"), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
         Box(Modifier.weight(1f)) {
             when {
@@ -116,7 +116,8 @@ private fun ZonePageContent(
                 selected == null -> {
                     val matchingZones = state.zones.filter { it.ref.account == account &&
                         (statusFilter == "all" || it.status == statusFilter) && it.name.contains(query.trim(), true) }
-                    val coldLoading = state.loading && state.observedAtMs == null && state.zones.isEmpty()
+                    // Ensure starts after the first composition. An idle, unobserved account is not an empty result.
+                    val hasResult = state.observedAtMs != null || state.total != null || state.zones.any { it.ref.account == account }
                     Column(
                         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 8.dp)
                     ) {
@@ -126,7 +127,7 @@ private fun ZonePageContent(
                                 Notice(err, onRetry = { onIntent(ZoneIntent.Load(account)) })
                             }
                         }
-                        if (query.isNotBlank() && !coldLoading) {
+                        if (query.isNotBlank() && hasResult) {
                             Text(
                                 "已加载域名中匹配 ${matchingZones.size} 个",
                                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
@@ -146,7 +147,7 @@ private fun ZonePageContent(
                                 )
                             }
                         }
-                        if (matchingZones.isEmpty() && !state.loading && state.error == null) {
+                        if (hasResult && matchingZones.isEmpty() && !state.loading && state.error == null && !state.readPermissionDenied) {
                             Box(Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
                                 EmptyState(
                                     if (query.isNotBlank() || statusFilter != "all") "没有匹配的域名" else "已加载列表暂无域名",
@@ -156,7 +157,7 @@ private fun ZonePageContent(
                                 )
                             }
                         }
-                        if (!coldLoading) {
+                        if (hasResult) {
                             Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp),
                                 verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text("${matchingZones.size} 个", style = MaterialTheme.typography.bodySmall,

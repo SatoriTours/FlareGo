@@ -1,6 +1,18 @@
 package com.flarego.ui.dns
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardActions
@@ -29,7 +41,11 @@ data class DnsFormDraft(
     val name: String = "@",
     val fields: JsonObject = JsonObject(emptyMap()),
     val edits: Map<String, String> = emptyMap(),
+    val customTtl: Boolean = false,
+    val lastCustomTtl: String = "",
 )
+
+private val ttlPresets = mapOf("1" to "自动", "60" to "1 分钟", "300" to "5 分钟", "3600" to "1 小时")
 
 @Composable
 fun DnsRecordForm(
@@ -41,82 +57,123 @@ fun DnsRecordForm(
     modifier: Modifier = Modifier,
     method: DnsWriteMethod = DnsWriteMethod.POST,
     constraints: DnsConstraints = DnsConstraints(),
-    actionLabel: String = "预览变更",
+    actionLabel: String = "核对变更",
+    busy: Boolean = false,
+    onReplace: (() -> Unit)? = null,
 ) {
     val schema = remember(draft.type, method) { DnsSchemas.forType(draft.type, method) }
     val specs = remember(schema) { schema?.let { DnsFormSchema(it).fields() }.orEmpty() }
     var error by remember(draft, zoneName, method, constraints) { mutableStateOf<String?>(null) }
+    val (advanced, main) = remember(specs) {
+        specs.partition { it.path in setOf("comment", "tags", "private_routing") || it.path.startsWith("settings.") }
+    }
+    var expanded by remember(draft.type, method) { mutableStateOf(false) }
+    val ttlHelp = "自定义 TTL 可填写 ${constraints.minTtl}–${constraints.maxTtl} 秒"
+    val ttlError = "自定义 TTL 请输入 ${constraints.minTtl}–${constraints.maxTtl} 秒"
     val focus = LocalFocusManager.current
     val edit: (String, String) -> Unit = { path, value ->
-        onDraftChange(draft.copy(edits = draft.edits + (path to value)))
+        onDraftChange(draft.copy(edits = draft.edits + (path to value), customTtl = draft.customTtl || path == "ttl"))
     }
-    Column(
-        modifier.fillMaxSize().safeDrawingPadding().imePadding().verticalScroll(rememberScrollState()).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Text("DNS 记录", style = MaterialTheme.typography.titleLarge)
-        Text("Zone：$zoneName", style = MaterialTheme.typography.bodyMedium)
-        if (schema == null) {
-            SectionCard {
-                Text("${draft.type} 目前仅支持查看；尚无受信任的可写 Schema，请使用官方控制台编辑。",
-                    Modifier.testTag("dns-readonly-reason"))
-                Text("记录名称：${draft.name}")
-                Text(draft.fields.toString(), style = MaterialTheme.typography.bodySmall)
+    val proxyAllowed = draft.type in constraints.proxyTypes && specs.any { it.path == "proxied" }
+    val proxied = proxyAllowed && (draft.edits["proxied"] ?: draft.fields["proxied"]?.toString()) == "true"
+    Column(modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(when (method) {
+                    DnsWriteMethod.PATCH -> "编辑记录"
+                    DnsWriteMethod.PUT -> "完整替换"
+                    DnsWriteMethod.POST -> "添加记录"
+                }, style = MaterialTheme.typography.titleMedium)
+                val context = if (method == DnsWriteMethod.POST) zoneName else draft.name
+                Text("${draft.type} · $context", Modifier.testTag("dns-editor-context"), style = MaterialTheme.typography.bodySmall,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-        } else {
-            SectionCard {
-                Text("记录类型", style = MaterialTheme.typography.titleMedium)
-                Text("快捷类型：A、AAAA、CNAME、TXT、MX", style = MaterialTheme.typography.bodySmall)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val quick = listOf("A", "AAAA", "CNAME", "TXT", "MX")
-                    (quick.filter { it in DnsSchemas.types } + DnsSchemas.types.filter { it !in quick }.sorted()).forEach { type ->
-                        FilterChip(
-                            selected = draft.type == type,
-                            onClick = {
-                                if (draft.type != type) {
-                                    // Keep the owner name; every type-specific field/edit is discarded,
-                                    // including identically named content/data fields from the old type.
-                                    onDraftChange(DnsFormDraft(type = type, name = draft.name))
-                                }
-                            },
-                            label = { Text(type) },
-                            modifier = Modifier.testTag("dns-type-$type"),
-                        )
+            IconButton(onClick = { focus.clearFocus(); onCancel() }, enabled = !busy,
+                modifier = Modifier.testTag("dns-form-cancel")) { Icon(Icons.Default.Close, "关闭编辑") }
+        }
+        HorizontalDivider()
+        Column(
+            Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            if (schema == null) {
+                SectionCard {
+                    Text("${draft.type} 目前仅支持查看；尚无受信任的可写 Schema，请使用官方控制台编辑。",
+                        Modifier.testTag("dns-readonly-reason"))
+                    Text("记录名称：${draft.name}")
+                    Text(draft.fields.toString(), style = MaterialTheme.typography.bodySmall)
+                }
+            } else {
+                if (method != DnsWriteMethod.PATCH) {
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val quick = listOf("A", "AAAA", "CNAME", "TXT", "MX")
+                        (quick.filter { it in DnsSchemas.types } + DnsSchemas.types.filter { it !in quick }.sorted()).forEach { type ->
+                            FilterChip(
+                                selected = draft.type == type,
+                                onClick = {
+                                    if (draft.type != type) {
+                                        // Keep the owner name; every type-specific field/edit is discarded,
+                                        // including identically named content/data fields from the old type.
+                                        onDraftChange(DnsFormDraft(type = type, name = draft.name))
+                                    }
+                                },
+                                label = { Text(type) },
+                                modifier = Modifier.testTag("dns-type-$type"),
+                            )
+                        }
                     }
+                    if (method == DnsWriteMethod.PUT) Text("完整替换将覆盖整条记录，未提供的属性可能恢复默认值。",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                 }
-                OutlinedTextField(draft.name, { onDraftChange(draft.copy(name = it)) },
-                    label = { Text("记录名称") },
-                    supportingText = { Text("@ 表示 Zone 根名称，也可填写相对名称") },
-                    modifier = Modifier.fillMaxWidth().testTag("dns-name"), maxLines = 3)
-            }
-            if (method == DnsWriteMethod.PATCH) Text("PATCH 只预览草稿中明确提供的变更；留空且未编辑的字段不会添加到请求。",
-                style = MaterialTheme.typography.bodySmall)
-            val ordered = specs.sortedBy {
-                when {
-                    it.path == "content" -> 0
-                    it.path.startsWith("data.") -> 1
-                    it.path == "priority" -> 2
-                    it.path == "ttl" -> 3
-                    it.path == "proxied" -> 4
-                    else -> 5
-                }
-            }
-            SectionCard {
-                ordered.forEach { spec ->
+                @Composable fun Field(spec: DnsFormField) {
+                    if (spec.path == "proxied" && !proxyAllowed) return
+                    if (spec.path == "ttl" && proxied) {
+                        Text("TTL 自动", style = MaterialTheme.typography.bodyMedium)
+                        return
+                    }
                     val value = draft.edits[spec.path] ?: draft.fields.at(spec.path)?.let {
                         if (it is JsonPrimitive) it.content else it.toString()
                     }.orEmpty()
                     val tag = "dns-${spec.path.replace('.', '-')}"
-                    if (spec.kind == "boolean") {
-                        val proxyAllowed = spec.path != "proxied" || draft.type in constraints.proxyTypes
-                        Column {
-                            Row {
-                                Checkbox(checked = value == "true", onCheckedChange = { edit(spec.path, it.toString()) },
-                                    enabled = proxyAllowed, modifier = Modifier.testTag(tag))
-                                Text(if (spec.path == "proxied") "Cloudflare 代理" else spec.path,
-                                    modifier = Modifier.weight(1f).padding(top = 12.dp))
+                    if (spec.path == "ttl") {
+                        val seconds = value.ifBlank { "1" }
+                        val custom = draft.customTtl || seconds !in ttlPresets
+                        Text("TTL", style = MaterialTheme.typography.labelLarge)
+                        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            ttlPresets.forEach { (ttl, label) ->
+                                FilterChip(selected = !custom && seconds == ttl,
+                                    enabled = !busy && (ttl == "1" || ttl.toInt() in constraints.minTtl..constraints.maxTtl),
+                                    onClick = {
+                                        focus.clearFocus()
+                                        onDraftChange(draft.copy(
+                                            customTtl = false,
+                                            lastCustomTtl = if (custom) value else draft.lastCustomTtl,
+                                            edits = draft.edits + ("ttl" to ttl),
+                                        ))
+                                    }, label = { Text(label) }, modifier = Modifier.testTag("dns-ttl-$ttl"))
                             }
-                            if (!proxyAllowed) Text("此类型或当前约束不支持代理", style = MaterialTheme.typography.bodySmall)
+                            FilterChip(selected = custom, enabled = !busy, onClick = {
+                                if (!custom) onDraftChange(draft.copy(customTtl = true, edits = draft.edits + ("ttl" to draft.lastCustomTtl)))
+                            }, label = { Text("自定义") }, modifier = Modifier.testTag("dns-ttl-custom"))
+                        }
+                        if (!custom) return
+                    }
+                    if (spec.kind == "boolean") {
+                        Row(
+                            Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                .toggleable(value == "true", role = Role.Switch, onValueChange = { edit(spec.path, it.toString()) })
+                                .testTag(tag),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(dnsFieldLabel(spec.path, draft.type))
+                                if (spec.path == "proxied") Text(if (proxied) "流量经 Cloudflare 代理" else "仅 DNS 直连解析",
+                                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Switch(checked = value == "true", onCheckedChange = null)
                         }
                     } else {
                         val numeric = spec.kind == "number" || spec.kind == "integer"
@@ -138,44 +195,87 @@ fun DnsRecordForm(
                             minLines = if (spec.path == "content" && draft.type == "TXT") 3 else 1,
                             maxLines = if (numeric) 1 else 4,
                             singleLine = numeric,
-                            isError = fieldError != null,
+                            isError = fieldError != null || (spec.path == "ttl" && error == ttlError),
                             keyboardOptions = KeyboardOptions(
                                 keyboardType = if (numeric) KeyboardType.Number else KeyboardType.Text,
                                 imeAction = if (numeric) ImeAction.Done else ImeAction.Default,
                             ),
                             keyboardActions = KeyboardActions(onDone = { focus.clearFocus() }),
-                            supportingText = if (fieldError != null) ({ Text(fieldError) })
+                            supportingText = if (spec.path == "ttl" && error == ttlError) ({
+                                Text(ttlError, Modifier.testTag("dns-form-error"))
+                            }) else if (fieldError != null) ({ Text(fieldError) })
+                                else if (spec.path == "ttl") ({ Text(ttlHelp) })
                                 else if (spec.kind == "array") ({ Text("仅编辑此字段的 JSON 数组，例如 [\"team:dns\"]") })
                                 else if (spec.path == "content" && draft.type == "TXT") ({ Text("保留空格、引号和换行") })
                                 else if (spec.choices.isNotEmpty()) ({ Text("允许值：${spec.choices.joinToString()}") })
                                 else null,
                         )
                     }
-                    if (spec.path == "ttl") Text(
-                        "TTL 可为 1 或 ${constraints.minTtl}–${constraints.maxTtl} 秒。" +
-                            if (constraints.minTtl == 60) "套餐未知或尚未验证 Enterprise 时最低为 60 秒。代理记录使用自动 TTL。"
-                            else "已验证的套餐约束允许最低 ${constraints.minTtl} 秒。代理记录使用自动 TTL。",
-                        style = MaterialTheme.typography.bodySmall)
+                }
+
+                SectionCard {
+                    OutlinedTextField(draft.name, { onDraftChange(draft.copy(name = it)) },
+                        label = { Text("主机名") },
+                        supportingText = { Text("@ 表示根域名，也可填写相对名称") },
+                        modifier = Modifier.fillMaxWidth().testTag("dns-name"), maxLines = 3)
+                    main.filterNot { it.path == "proxied" || it.path == "ttl" }
+                        .sortedBy { if (it.path == "content" || it.path.startsWith("data.")) 0 else 1 }
+                        .forEach { Field(it) }
+                }
+                val delivery = main.filter { it.path == "ttl" || (it.path == "proxied" && proxyAllowed) }
+                if (delivery.isNotEmpty()) SectionCard {
+                    delivery.sortedBy { it.path == "ttl" }.forEach { Field(it) }
+                }
+                if (advanced.isNotEmpty()) SectionCard {
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("dns-advanced")
+                            .clickable(enabled = !busy, role = Role.Button) {
+                                focus.clearFocus()
+                                expanded = !expanded
+                            }
+                            .semantics { stateDescription = if (expanded) "已展开" else "已收起" },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("高级选项", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                        Icon(if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null)
+                    }
+                    if (expanded) advanced.forEach { Field(it) }
+                }
+                if (method == DnsWriteMethod.PATCH) {
+                    Text("仅修改已编辑的字段。", style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (onReplace != null) {
+                        TextButton(onClick = { focus.clearFocus(); onReplace() }, enabled = !busy,
+                            modifier = Modifier.testTag("dns-switch-replace")) {
+                            Text("更换类型 · 完整替换将覆盖整条记录，未填项将恢复默认值")
+                        }
+                    } else Text("此记录无法完整替换。", style = MaterialTheme.typography.bodySmall)
                 }
             }
         }
-        error?.let { Text(it, Modifier.testTag("dns-form-error"), color = MaterialTheme.colorScheme.error) }
+        error?.takeUnless { it == ttlError }?.let { Text(it, Modifier.fillMaxWidth().heightIn(max = 90.dp).verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp).testTag("dns-form-error"), color = MaterialTheme.colorScheme.error) }
         Button(onClick = {
             focus.clearFocus()
             val validated = try {
+                if (!proxied && draft.customTtl) {
+                    require(draft.edits["ttl"]?.toIntOrNull()?.let { it in constraints.minTtl..constraints.maxTtl } == true) {
+                        ttlError
+                    }
+                }
                 validateDnsInput(zoneName, DnsRecordInput(draft.type, draft.name,
-                    draft.payload(specs, complete = method != DnsWriteMethod.PATCH)), constraints, method)
+                    (if (proxied) draft.copy(edits = draft.edits + ("ttl" to "1")) else draft)
+                        .payload(specs, complete = method != DnsWriteMethod.PATCH)), constraints, method)
             } catch (failure: IllegalArgumentException) {
                 error = failure.message ?: "请检查记录字段"; null
             } catch (failure: CloudException) {
                 error = failure.message ?: "请检查记录字段"; null
             }
             if (validated != null) onPreview(validated)
-        }, enabled = schema != null, modifier = Modifier.fillMaxWidth().testTag("dns-preview")) {
+            else if (advanced.any { it.path in draft.edits }) expanded = true
+        }, enabled = schema != null && !busy, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+            .heightIn(min = 48.dp).testTag("dns-preview")) {
             Text(actionLabel)
-        }
-        OutlinedButton(onClick = { focus.clearFocus(); onCancel() }, modifier = Modifier.fillMaxWidth().testTag("dns-form-cancel")) {
-            Text("取消")
         }
     }
 }

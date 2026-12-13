@@ -117,7 +117,7 @@ fun DnsBatchPanel(
         Text(batchSemantics, Modifier.testTag(if (validPlan) "db-semantics" else "db-transaction-warning"))
         reason?.let { Text(it, Modifier.testTag(if (state.zoneName == null) "db-zone-name-required" else "db-readonly"), color = MaterialTheme.colorScheme.error) }
         state.error?.let { Text(it, Modifier.testTag("db-error"), color = MaterialTheme.colorScheme.error) }
-        if (state.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (state.loading && (state.draft != null || state.pendingTask != null)) LinearProgressIndicator(Modifier.fillMaxWidth())
         Text("${input.count()} 项 / 可信上限 ${state.maxOperations}；超限拒绝，不自动拆批。", Modifier.testTag("db-limit"))
         if (validPlan) {
             Text("计划：${plan.id}\nrevision：${plan.revision}", Modifier.testTag("db-plan"))

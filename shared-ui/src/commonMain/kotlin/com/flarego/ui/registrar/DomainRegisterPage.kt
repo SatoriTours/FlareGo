@@ -60,12 +60,6 @@ fun DomainRegisterPage(
                 .testTag("registrar-scope-mismatch"),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            LinearProgressIndicator(Modifier.fillMaxWidth())
-            Text(
-                "正在切换账号…",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
         }
         return
     }
@@ -157,15 +151,6 @@ fun DomainRegisterPage(
                 }
             },
         )
-
-        if (state.searching) {
-            LinearProgressIndicator(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp)
-                    .testTag("registrar-searching"),
-            )
-        }
 
         // 无弹窗时展示搜索/跳转错误；弹窗打开时错误归属弹窗内部
         val inlineError = state.error?.takeIf {

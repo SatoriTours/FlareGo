@@ -180,7 +180,7 @@ fun ZoneSettingsPanel(
             FilterChip(target == ZoneSettingsTarget.Cache, { requested = null; acceptedRisk = null; onIntent(ZoneSettingsPanelIntent.Select(scope, ZoneSettingsTarget.Cache)) },
                 label = { Text("清缓存") }, modifier = Modifier.testTag("zs-tab-cache"))
         }
-        if (state.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (state.loading && (state.prepared != null || state.pendingTasks.isNotEmpty())) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (supplied == null || snapshot != null) state.errors.filter { it.scope == scope && it.target == target }.forEach {
             Text(it.message, Modifier.testTag("zs-target-error"), color = MaterialTheme.colorScheme.error)
         }

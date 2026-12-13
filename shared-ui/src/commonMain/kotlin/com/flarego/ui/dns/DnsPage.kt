@@ -15,6 +15,14 @@ import com.flarego.ui.Notice
 import com.flarego.ui.SectionCard
 import kotlinx.serialization.json.*
 
+class DomainSections(
+    val focusRegistration: Boolean,
+    val full: Boolean,
+    val onFullChange: (Boolean) -> Unit,
+    val navigation: @Composable () -> Unit,
+    val registration: @Composable () -> Unit,
+)
+
 @Composable
 fun DnsPage(
     state: DnsPageState,
@@ -24,7 +32,11 @@ fun DnsPage(
     managementActions: (@Composable () -> Unit)? = null,
     externalBatchOpen: Boolean? = null,
     onBatchOpen: ((Boolean) -> Unit)? = null,
+    sections: DomainSections? = null,
+    hostVerified: Boolean = true,
+    onCloseEditor: () -> Unit = { onIntent(DnsIntent.Cancel) },
 ) {
+    com.flarego.ui.AppBackHandler(state.submitting) { /* A submitted change is not a draft. */ }
     val scope = state.scope
     val batchState = batch?.state?.collectAsState()?.value
     var localBatchOpen by remember(scope) { mutableStateOf(false) }
@@ -43,20 +55,26 @@ fun DnsPage(
         onDispose { batch?.onIntent(DnsBatchIntent.Clear) }
     }
     val zoneName = state.zoneName
-    val mode = state.mode
+    // Switching methods changes the preview, not the target or the in-progress leaf text.
+    var replace by remember(scope, state.editorRevision, state.editingRecordId) { mutableStateOf(false) }
+    val mode = if (replace && state.mode == DnsWriteMode.PATCH) DnsWriteMode.REPLACE else state.mode
     val task = state.pendingTask?.takeIf { it.scope == scope }
     val unsettled = task?.state in setOf(TaskState.QUEUED, TaskState.RUNNING, TaskState.ACCEPTED,
         TaskState.UNKNOWN, TaskState.PARTIAL, TaskState.RECONCILING)
-    val writable = scope != null && zoneName != null && !unsettled && !state.loading && !state.fromCache && state.error == null
-    var draft by remember(scope, state.editorRevision, state.editingRecordId, state.mode) {
+    val writable = hostVerified && scope != null && zoneName != null && !state.readPermissionDenied && !state.writePermissionDenied && !unsettled && !state.loading && !state.fromCache && (state.error == null || mode != null && state.preparedChange == null)
+    var draft by remember(scope, state.editorRevision, state.editingRecordId) {
         val input = state.draft
         mutableStateOf(if (input != null) DnsFormDraft(input.type, input.name, input.fields)
             else DnsFormDraft(state.detail?.type ?: "A", state.detail?.name ?: "@", state.detail?.fields ?: JsonObject(emptyMap())))
     }
     Column(modifier.fillMaxSize()) {
         if (state.demo) Box(Modifier.padding(horizontal = 20.dp, vertical = 6.dp).testTag("dns-demo-notice")) {
-            Notice("示例 · 未调用云 API")
+            Text("示例 · 未调用云 API", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
         }
+        if (state.writePermissionDenied && !state.readPermissionDenied) Text(
+            "当前账号只有 DNS 读取权限", Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
         if (state.fromCache && !state.loading) Box(Modifier.padding(horizontal = 20.dp, vertical = 6.dp)) {
             Text(
                 "正在显示本地缓存，修改前需重新核实。",
@@ -65,18 +83,27 @@ fun DnsPage(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        if (state.loading && state.observedAtMs == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (state.loading && mode != null) LinearProgressIndicator(Modifier.fillMaxWidth())
         state.error?.let {
             Box(Modifier.padding(horizontal = 20.dp, vertical = 6.dp).testTag("dns-page-error")) {
-                Notice(it)
+                Notice(it, onRetry = if (mode == null && scope != null) ({ onIntent(DnsIntent.Load(scope, state.filter)) }) else null)
             }
         }
         Box(Modifier.weight(1f)) {
             val prepared = state.preparedChange
             when {
+                state.submitting -> Box(Modifier.fillMaxSize().safeDrawingPadding(), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        CircularProgressIndicator()
+                        Text("正在提交 DNS 变更，请稍候", Modifier.testTag("dns-submitting"))
+                    }
+                }
                 scope == null -> Box(Modifier.padding(20.dp)) {
                     Text("请选择当前账号的 Zone 后加载 DNS。", style = MaterialTheme.typography.bodyMedium)
                 }
+                state.readPermissionDenied || state.writePermissionDenied || (zoneName == null && sections != null) ->
+                    DnsRecordsBody(state, false, task, onIntent, sections = sections)
+                zoneName == null && state.loading -> Unit
                 zoneName == null -> Column(
                     Modifier.padding(20.dp).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -104,12 +131,13 @@ fun DnsPage(
                 prepared != null -> {
                     val valid = prepared.target == scope && prepared.revision == state.revision &&
                         prepared.recordId == state.editingRecordId
-                    if (valid && !unsettled) DnsChangePreview(
+                    if (valid && writable) DnsChangePreview(
                         prepared.preview,
                         DnsPreviewTarget(scope.connectionId, scope.account.accountId, zoneName, prepared.recordId),
                         onConfirm = { if (writable) onIntent(DnsIntent.Confirm(prepared.id, prepared.revision)) },
                         onBack = { onIntent(DnsIntent.BackToDraft) }, onCancel = { onIntent(DnsIntent.Cancel) },
                         fields = previewFields(prepared.before, prepared.after),
+                        recordType = prepared.after?.type ?: prepared.before?.type.orEmpty(),
                     ) else Column(
                         Modifier.padding(20.dp).verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -140,7 +168,7 @@ fun DnsPage(
                 ) {
                     Text("删除 DNS 记录", style = MaterialTheme.typography.titleLarge)
                     SectionCard {
-                        Text("Zone：${state.zoneName}\n记录：${state.detail?.name.orEmpty()}\n记录 ID：${state.editingRecordId.orEmpty()}", style = MaterialTheme.typography.bodyMedium)
+                        Text("Zone：${state.zoneName}\n记录：${state.detail?.type.orEmpty()} · ${state.detail?.name.orEmpty()}\n目标：${state.detail?.content ?: state.detail?.fields?.get("data") ?: "未提供"}\n记录 ID：${state.editingRecordId.orEmpty()}", style = MaterialTheme.typography.bodyMedium)
                         Text("删除可能中断依赖该记录的服务。先预览，再单独确认。", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                     }
                     Button(
@@ -156,13 +184,25 @@ fun DnsPage(
                     }
                 }
                 mode != null -> DnsRecordForm(draft, zoneName,
-                    onDraftChange = { value -> onIntent(DnsIntent.DraftInvalidated); draft = value },
+                    onDraftChange = { value ->
+                        if (!state.loading) {
+                            onIntent(DnsIntent.DraftInvalidated)
+                            draft = value
+                        }
+                    },
                     onPreview = { input ->
                         if (writable) {
-                            val actual = if (mode == DnsWriteMode.PATCH) input.copy(fields = editedFields(input.fields, draft.edits.keys)) else input
+                            // Turning proxy on changes delivery and TTL together. Include both in the preview.
+                            val paths = if (draft.edits["proxied"] == "true") draft.edits.keys + "ttl" else draft.edits.keys
+                            val actual = if (mode == DnsWriteMode.PATCH) input.copy(fields = editedFields(input.fields, paths)) else input
                             onIntent(DnsIntent.Preview(actual, mode, state.editingRecordId))
                         }
-                    }, onCancel = { onIntent(DnsIntent.Cancel) },
+                    }, onCancel = onCloseEditor, busy = state.loading,
+                    onReplace = if (mode == DnsWriteMode.PATCH && state.editingRecordId != null &&
+                        state.detail?.let { it.id == state.editingRecordId && it.unknownFields.isEmpty() } == true) ({
+                        onIntent(DnsIntent.DraftInvalidated)
+                        replace = true
+                    }) else null,
                     method = when (mode) {
                         DnsWriteMode.PATCH -> DnsWriteMethod.PATCH
                         DnsWriteMode.REPLACE -> DnsWriteMethod.PUT
@@ -170,7 +210,7 @@ fun DnsPage(
                     })
                 else -> recordList.SaveableStateProvider("dns-records") {
                     DnsRecordsBody(state, writable, task, onIntent,
-                        if (batch != null) ({ setBatchOpen(true) }) else null, managementActions)
+                        if (batch != null && hostVerified) ({ setBatchOpen(true) }) else null, managementActions, sections)
                 }
             }
         }

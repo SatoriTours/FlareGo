@@ -42,7 +42,7 @@ fun R2ConfigurationScreen(
 
     Column(modifier = modifier.fillMaxSize().testTag("rc-screen")) {
         // 顶部进度指示器
-        if (state.loading || state.writing) {
+        if (state.writing) {
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth().testTag("rc-progress"))
         }
 

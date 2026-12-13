@@ -16,6 +16,39 @@ import org.junit.Test
 class HomeNavigationUiTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
+    @Test fun slowStartupShowsOnlyDelayedTitleIndicatorWithoutAccountIdentity() {
+        val gate = kotlinx.coroutines.CompletableDeferred<Inventory>()
+        val account = Connection("solo", "private@example.test", "solo", true)
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            val scope = rememberCoroutineScope()
+            val controller = remember {
+                AppController(scope, SessionFactory { connection ->
+                    object : CloudSession by DemoSession(connection) {
+                        override suspend fun inventory() = gate.await()
+                    }
+                }, MemoryStore(), listOf(account))
+            }
+            FlareGoApp(controller, {}, {})
+        }
+        compose.mainClock.advanceTimeBy(150)
+        compose.onNodeWithTag("page-title-bar").assertIsDisplayed()
+        compose.onAllNodesWithText(account.name).filter(hasAnyAncestor(hasTestTag("page-title-bar"))).assertCountEquals(0)
+        compose.onNodeWithContentDescription("切换云账号").assertDoesNotExist()
+        compose.onNodeWithTag("page-refresh-indicator").assertDoesNotExist()
+        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithTag("page-refresh-indicator").assertIsDisplayed()
+        compose.onNodeWithTag("nav-accounts").performClick()
+        compose.mainClock.advanceTimeBy(350)
+        compose.onNodeWithTag("page-refresh-indicator").assertDoesNotExist()
+        compose.onNodeWithTag("nav-overview").performClick()
+        compose.mainClock.advanceTimeBy(150)
+        compose.onNodeWithTag("page-refresh-indicator").assertDoesNotExist()
+        gate.complete(Inventory(emptyList(), emptyList()))
+        compose.mainClock.autoAdvance = true
+        compose.onNodeWithTag("page-refresh-indicator").assertDoesNotExist()
+    }
+
     @Test fun onlyOpenedObjectsAppearAndBothBackActionsHonorTheSource() {
         val a = Connection("test-a", "来源测试甲", "account-a", true)
         val b = Connection("test-b", "来源测试乙", "account-b", true)
@@ -33,6 +66,7 @@ class HomeNavigationUiTest {
             }
             FlareGoApp(controller, {}, {})
         }
+        compose.onAllNodesWithText(a.name).filter(hasAnyAncestor(hasTestTag("page-title-bar"))).assertCountEquals(0)
         compose.onNodeWithTag("recent-zone-zone").assertDoesNotExist()
         compose.onNodeWithTag("recent-resource-WORKER-worker").assertDoesNotExist()
         compose.onNodeWithTag("nav-domains").performClick()

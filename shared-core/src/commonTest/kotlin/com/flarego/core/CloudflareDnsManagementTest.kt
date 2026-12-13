@@ -63,7 +63,7 @@ class CloudflareDnsManagementTest {
         var beforeRead: (suspend (HttpRequest) -> Unit)? = null
         var onSession: (suspend () -> Unit)? = null
         var onWrite: (suspend (HttpRequest) -> HttpResponse)? = null
-        val api = CloudflareDnsClient(connection, CloudflareGateway(HttpTransport { request ->
+        val api = CloudflareDnsClient(connection, CloudflareGateway(fixtureDispatch { request ->
             requests += request
             if (request.method == "GET") {
                 beforeRead?.invoke(request)
@@ -204,6 +204,36 @@ class CloudflareDnsManagementTest {
         assertFailsWith<CloudFailure> { h.prepare(input("""{"settings":{"ipv4_only":true}}"""), DnsWriteMode.PATCH) }
         val p = h.prepare(comment, DnsWriteMode.PATCH); h.controller.submit(p, h.confirm(p))
         assertEquals(setOf("comment"), obj(h.writes.single().body!!).keys)
+    }
+
+    @Test fun realPutIgnoresProviderMetadataButRejectsLockedForeignAndUnknownRows() = runTest {
+        val h = Harness(this)
+        h.row = record(extra = ""","locked":false,"zone_id":"zone-one","zone_name":"example.com"""")
+        val view = dnsRecordView(DnsRecordDocument("record-one", zone, h.row!!))
+        assertTrue(view.unknownFields.isEmpty())
+        val p = h.prepare(DnsRecordInput(view.type, view.name,
+            JsonObject(view.fields + ("content" to JsonPrimitive("198.51.100.8")))), DnsWriteMode.REPLACE)
+        assertTrue(h.writes.isEmpty())
+        assertEquals(TaskState.SUCCEEDED, h.controller.submit(p, h.confirm(p)).state)
+        val write = h.writes.single()
+        assertEquals("PUT", write.method)
+        assertEquals("198.51.100.8", obj(write.body!!)["content"]!!.jsonPrimitive.content)
+        assertTrue(obj(write.body!!).keys.intersect(setOf("locked", "zone_id", "zone_name", "meta", "id", "modified_on")).isEmpty())
+        for (extra in listOf(""","locked":true""", ""","zone_id":"foreign"""", ""","zone_name":"foreign.example"""",
+            ""","future":true""", ""","settings":{"future":true}""")) {
+            val denied = Harness(this)
+            denied.row = record(extra = extra)
+            assertFailsWith<CloudFailure> { denied.prepare(newA, DnsWriteMode.REPLACE) }
+            assertTrue(denied.writes.isEmpty())
+        }
+    }
+
+    @Test fun providerLockAfterPreviewPreventsSendingReplacement() = runTest {
+        val h = Harness(this)
+        val plan = h.prepare(input("""{"content":"198.51.100.8"}"""), DnsWriteMode.REPLACE)
+        h.row = record(extra = ""","locked":true""")
+        assertFailsWith<CloudFailure> { h.controller.submit(plan, h.confirm(plan)) }
+        assertTrue(h.writes.isEmpty())
     }
 
     @Test fun putIsActualReplacementWithDistinctConfirmationAndUnsafeUnknownsBlockIt() = runTest {

@@ -27,10 +27,6 @@ fun R2BucketList(
     onOpenConfiguration: ((String) -> Unit)? = null,
 ) {
     Column(modifier = modifier.fillMaxSize()) {
-        if (state.loading || state.refreshing) {
-            LinearProgressIndicator(modifier = Modifier.fillMaxWidth().testTag("rb-progress"))
-        }
-
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -249,7 +245,7 @@ fun R2BucketList(
                         enabled = !state.loading,
                         modifier = Modifier.fillMaxWidth().testTag("rb-load-more"),
                     ) {
-                        Text(if (state.loading) "正在加载..." else "加载更多存储桶")
+                        Text("加载更多存储桶")
                     }
                 }
                 TextButton(onClick = { onIntent(R2BucketIntent.Refresh) },

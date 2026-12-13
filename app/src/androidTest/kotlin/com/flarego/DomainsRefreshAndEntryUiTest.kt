@@ -1,5 +1,6 @@
 package com.flarego
 
+import android.content.res.Configuration
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -8,6 +9,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.SemanticsActions
@@ -196,6 +199,43 @@ class DomainsRefreshAndEntryUiTest {
         compose.onNodeWithTag("domain-add-menu").assertDoesNotExist()
     }
 
+    @Test fun unreadDirectoryIsNotAnEmptyResultEvenBeforeEnsureOrAfterSwitching() {
+        val other = conn.copy(id = "dom-other", accountId = "b".repeat(32))
+        val (flow, zones) = fakeZonePort(ZonePageState())
+        lateinit var app: AppController
+        compose.setContent {
+            val coroutineScope = rememberCoroutineScope()
+            val management = remember { CloudflareManagement(noopDnsPort(), zones) }
+            app = remember { AppController(coroutineScope, SessionFactory { DemoSession(it) }, MemoryStore(), listOf(conn, other)) }
+            FlareGoTheme { FlareGoApp(app, {}, {}, management = management) }
+        }
+        fun assertNoResult() {
+            compose.onNodeWithText("DNS 托管").assertIsDisplayed()
+            compose.onNodeWithText("已加载列表暂无域名").assertDoesNotExist()
+            compose.onNodeWithText("检查 Zone Read 权限", substring = true).assertDoesNotExist()
+            compose.onNodeWithText("0 个").assertDoesNotExist()
+        }
+        compose.onNodeWithTag("nav-domains").performClick()
+        assertNoResult()
+        compose.runOnIdle { flow.value = ZonePageState(account = scope) }
+        assertNoResult()
+        compose.runOnIdle { flow.value = ZonePageState(account = scope, loading = true) }
+        assertNoResult()
+        compose.runOnIdle { flow.value = ZonePageState(account = scope, error = "读取失败", readPermissionDenied = true) }
+        assertNoResult()
+        compose.onNodeWithTag("zone-page-error").assertIsDisplayed()
+        compose.runOnIdle { flow.value = ZonePageState(account = scope, observedAtMs = 123L, total = 0) }
+        compose.onNodeWithText("已加载列表暂无域名").assertIsDisplayed()
+        compose.onNodeWithText("0 个").assertIsDisplayed()
+        compose.runOnIdle { flow.value = flow.value.copy(zones = listOf(sampleZone("cached", "cached.example")),
+            fromCache = true, loading = true, total = 1) }
+        compose.onNodeWithTag("zone-row-cached").assertIsDisplayed()
+        compose.runOnIdle { app.selectConnection(other) }
+        compose.onNodeWithTag("nav-domains").performClick()
+        compose.onNodeWithTag("zone-row-cached").assertDoesNotExist()
+        assertNoResult()
+    }
+
     @Test
     fun lightweightRefreshDelays250msCombinesParallelZoneAndRegistrarAndIgnoresOtherPages() {
         val (zoneFlow, zonePort) = fakeZonePort(ZonePageState(account = scope))
@@ -359,13 +399,17 @@ class DomainsRefreshAndEntryUiTest {
                 )
             }
             val density = LocalDensity.current
+            val configuration = Configuration(LocalConfiguration.current).apply {
+                if (darkNarrowLarge) uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or Configuration.UI_MODE_NIGHT_YES
+            }
             CompositionLocalProvider(
+                LocalConfiguration provides configuration,
                 LocalDensity provides Density(density.density, if (darkNarrowLarge) 2f else 1f),
             ) {
                 FlareGoTheme(darkTheme = darkNarrowLarge) {
-                    Surface(Modifier.fillMaxSize()) {
+                    Box(Modifier.fillMaxSize()) {
                         Box(
-                            if (darkNarrowLarge) Modifier.width(320.dp).fillMaxHeight()
+                            if (darkNarrowLarge) Modifier.width(320.dp).fillMaxHeight().testTag("narrow-directory")
                             else Modifier.fillMaxSize(),
                         ) {
                             FlareGoApp(
@@ -401,7 +445,11 @@ class DomainsRefreshAndEntryUiTest {
         val layouts = mutableListOf<TextLayoutResult>()
         compose.onNodeWithTag("directory-page-title").assertIsDisplayed()
             .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
-        assertTrue("320dp 2.0x 下域名标题不得溢出", layouts.isNotEmpty() && layouts.none { it.hasVisualOverflow })
+        compose.onNodeWithTag("narrow-directory").assertWidthIsEqualTo(320.dp)
+        compose.captureDomainEvidence("narrow-directory")
+        assertTrue("320dp 2.0x 下域名标题不得溢出: " + layouts.map {
+            "${it.size}, ${it.layoutInput.constraints}, lineEnd=${it.getLineRight(0)}, paragraph=${it.multiParagraph.width}x${it.multiParagraph.height}, exceeded=${it.multiParagraph.didExceedMaxLines}"
+        }, layouts.isNotEmpty() && layouts.none { it.hasVisualOverflow })
         compose.onNodeWithTag("domains-refresh-slot").assertExists()
         compose.onNodeWithTag("domain-add-menu").assertIsDisplayed().assertHeightIsAtLeast(48.dp).performClick()
         compose.onNodeWithTag("domain-add-buy").assertIsDisplayed().assertHeightIsAtLeast(48.dp)

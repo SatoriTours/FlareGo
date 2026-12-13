@@ -657,6 +657,7 @@ class FlareGoViewModel internal constructor(
     }
     fun onManagementResume() {
         registerDemoSelection()
+        registrar.resumeRenewal()
         extendedAdapter.refreshActual()
         panelContextState.value=actualManagementContext()?.panel
     }

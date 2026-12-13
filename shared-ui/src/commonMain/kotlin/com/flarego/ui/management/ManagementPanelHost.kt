@@ -18,6 +18,30 @@ import com.flarego.ui.zones.ZoneSettingsPanelIntent
 import com.flarego.core.model.ZoneSettingsTarget
 import kotlinx.coroutines.flow.StateFlow
 
+/** Only the visible lease contributes to the shared title indicator. */
+@Composable
+internal fun ManagementPanelPorts.isReading(
+    module: ManagementPanelModule, context: ManagementPanelContext?, lease: ManagementPanelLease?,
+): Boolean {
+    if (context == null || lease?.context != context) return false
+    val publication = when (module) {
+        ManagementPanelModule.FILES -> files?.state?.collectAsState()?.value
+        ManagementPanelModule.SCAN -> scan?.state?.collectAsState()?.value
+        ManagementPanelModule.DNS_SETTINGS -> dnsSettings?.state?.collectAsState()?.value
+        ManagementPanelModule.DNSSEC -> dnssec?.state?.collectAsState()?.value
+        ManagementPanelModule.ZONE_SETTINGS -> zoneSettings?.state?.collectAsState()?.value
+    } ?: return false
+    if (publication.context != context || publication.lease !== lease) return false
+    return when (val panel = publication.state) {
+        is DnsFilesPanelState -> panel.loading
+        is DnsScanPanelState -> panel.loading.isNotEmpty()
+        is DnsZoneSettingsPanelState -> panel.loading
+        is DnssecPanelState -> panel.loading
+        is com.flarego.ui.zones.ZoneSettingsPanelState -> panel.loading
+        else -> false
+    }
+}
+
 /** Independent context; adapter owns leases and all runtime/platform behavior. */
 @Composable
 fun ManagementPanelHost(

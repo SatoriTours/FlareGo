@@ -28,9 +28,14 @@ class ManagementSnapshots(private val store: ReadSnapshotStore) {
             } }))
         }.toString(),now),isCurrent)
     } }
+    // Replace only this Zone's snapshot. A subsequent partial page must not merge denied rows.
+    suspend fun invalidateDns(scope: ZoneScope, now: Long, isCurrent: () -> Boolean) {
+        safely { store.write(scope.account, "dns-v1/${scope.zoneId}", ReadSnapshot("{}", now), isCurrent) }
+    }
     suspend fun dns(scope: ZoneScope, now: Long): CachedDns? = safely {
         val snapshot = store.read(scope.account,"dns-v1/${scope.zoneId}")?.takeIf { it.usable(now) } ?: return@safely null
         val root=Json.parseToJsonElement(snapshot.payload).jsonObject
+        if (root.isEmpty()) return@safely null
         CachedDns(root.text("name"),root.getValue("items").jsonArray.map { item ->
             val j=item.jsonObject
             DnsRecordView(j.text("id"),j.text("type"),j.text("name"),j["content"]?.jsonPrimitive?.contentOrNull,

@@ -40,7 +40,7 @@ class AppOperationRuntimeTest {
         var id=0
         return AppOperationRuntime(backgroundScope,store,StandardTestDispatcher(testScheduler),{appState},{epoch},{rev},SessionFactory {
             acquire()
-            object:CloudSession by DemoSession(connection) {
+            object:CloudSession by DemoSession(connection), InMemoryDnsSession {
                 override suspend fun save(zoneId:String,recordId:String?,draft:DnsDraft) { writes++;send() }
                 override suspend fun delete(zoneId:String,recordId:String) { writes++;send() }
                 override suspend fun records(zoneId:String):List<DnsRecord> { reads++;return records }

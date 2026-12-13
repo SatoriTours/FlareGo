@@ -4,6 +4,7 @@ import com.flarego.core.cloudflare.HttpBody
 import com.flarego.core.cloudflare.HttpRequest
 import com.flarego.core.cloudflare.HttpResponse
 import com.flarego.core.cloudflare.HttpTransport
+import com.flarego.core.cloudflare.DispatchGuardedTransport
 import com.flarego.core.cloudflare.CloudflareSession
 import com.flarego.core.cloudflare.encodePath
 import com.flarego.core.cloudflare.protocol.ActionPolicies
@@ -32,8 +33,21 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.*
 
+/** Only for synchronous in-memory dispatch; never wrap a network delegate with this. */
+internal fun fixtureDispatch(send: suspend (HttpRequest) -> HttpResponse) = object : DispatchGuardedTransport {
+    override suspend fun execute(request: HttpRequest) = send(request)
+    override suspend fun executeAtDispatch(request: HttpRequest, beforeDispatch: () -> Unit): HttpResponse {
+        beforeDispatch()
+        return send(request)
+    }
+}
+
 /** A pure in-memory transport that records requests and replays scripted responses. */
-private class ScriptedTransport(private val responses: List<HttpResponse>) : HttpTransport {
+private class ScriptedTransport(private val responses: List<HttpResponse>) : DispatchGuardedTransport {
+    override suspend fun executeAtDispatch(request: HttpRequest, beforeDispatch: () -> Unit): HttpResponse {
+        beforeDispatch()
+        return execute(request)
+    }
     val requests = mutableListOf<HttpRequest>()
 
     override suspend fun execute(request: HttpRequest): HttpResponse {
@@ -534,11 +548,32 @@ class CloudflareGatewayTest {
 
     // ---------------------------------------------------------------- gateway status
 
+    @Test fun singleDnsWritesRequireFinalDispatchAndNeverRetryOrAuthorizeOtherRoutes() = runTest {
+        val path = "/zones/z/dns_records"
+        val calls = mutableListOf<String>()
+        val guarded = CloudflareGateway(fixtureDispatch { calls += it.method; HttpResponse(429, "") })
+        val plain = CloudflareGateway(HttpTransport { calls += "unguarded"; HttpResponse(200, "") })
+        for ((key, method) in listOf("create" to "POST", "patch" to "PATCH", "update" to "PUT", "delete" to "DELETE")) {
+            val action = "dns-records-for-a-zone-$key-dns-record"
+            val request = HttpRequest(method, if (method == "POST") path else "$path/r")
+            assertFailsWith<CloudFailure> { plain.send(action, request) { error("must not run") } }
+            assertFailsWith<CloudFailure> { guarded.send(action, request) }
+            assertEquals(429, guarded.send(action, request) { calls += "check" }.status)
+        }
+        assertFailsWith<CloudFailure> {
+            guarded.send("dns-records-for-a-zone-list-dns-records", HttpRequest("GET", path)) { calls += "read" }
+        }
+        assertFailsWith<CloudFailure> {
+            guarded.send("dns-records-for-a-zone-batch-dns-records", HttpRequest("POST", "$path/batch")) { calls += "batch" }
+        }
+        assertEquals(listOf("check", "POST", "check", "PATCH", "check", "PUT", "check", "DELETE"), calls)
+    }
+
     @Test
     fun acceptedAndNotModifiedStatusesArePreservedBySend() = runTest {
         val acceptedTransport = ScriptedTransport(listOf(HttpResponse(202, """{"success":true,"result":{}}""")))
         val acceptedGateway = gateway(acceptedTransport, ActionPolicies.registry)
-        val accepted = acceptedGateway.send("dns-records-for-a-zone-create-dns-record", HttpRequest("POST", "/zones/zone-1/dns_records", "{}"))
+        val accepted = acceptedGateway.send("dns-records-for-a-zone-create-dns-record", HttpRequest("POST", "/zones/zone-1/dns_records", "{}")) {}
         assertEquals(202, accepted.status)
         assertEquals("""{"success":true,"result":{}}""", accepted.body)
 
@@ -583,7 +618,7 @@ class CloudflareGatewayTest {
         val networkFailure =
             CloudflareSession(
                 Connection("live", "Live", "account-1"),
-                HttpTransport { throw IllegalStateException("network down SECRET") },
+                fixtureDispatch { throw IllegalStateException("network down SECRET") },
             )
         assertTrue(assertFailsWith<CloudException> { networkFailure.delete("zone", "record") }.uncertain)
         assertFalse(assertFailsWith<CloudException> { networkFailure.records("zone") }.uncertain)

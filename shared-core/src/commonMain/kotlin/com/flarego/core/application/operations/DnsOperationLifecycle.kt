@@ -25,9 +25,8 @@ data class DnsWriteCommand(
 /**
  * Receipt-aware typed DNS port. The real product implements it in P2.
  *
- * [beforeSend] is bound to this one operation by the lifecycle and must be called
- * immediately after a fresh session is acquired and before the typed send, because
- * a session acquisition may suspend while the trusted context changes.
+ * [beforeSend] is bound to this operation and must run after all session,
+ * credential and IO waits, immediately before the actual dispatch.
  */
 fun interface DnsReceiptSource {
     suspend fun write(command: DnsWriteCommand, beforeSend: () -> Unit): ExecutionReceipt
@@ -39,17 +38,21 @@ fun interface DnsReceiptSource {
  */
 class LegacyDnsReceiptSource(private val session: suspend () -> CloudSession?) : DnsReceiptSource {
     override suspend fun write(command: DnsWriteCommand, beforeSend: () -> Unit): ExecutionReceipt {
-        // The session acquisition may suspend: re-validate the bound operation right
-        // before the send instead of trusting a check made before the suspension.
-        val api = session() ?: return ExecutionReceipt.Unknown()
+        val api = session() as? DnsReceiptSource ?: return ExecutionReceipt.NotDispatched()
+        return api.write(command, beforeSend)
+    }
+}
+
+/** Explicitly local demo/test sessions only. A plain CloudSession may still queue network IO. */
+internal interface InMemoryDnsSession : CloudSession, DnsReceiptSource {
+    override suspend fun write(command: DnsWriteCommand, beforeSend: () -> Unit): ExecutionReceipt {
         beforeSend()
         when (command.actionKey) {
-            "dns-records-for-a-zone-create-dns-record" -> api.save(command.scope.zoneId, null, command.draft)
-            "dns-records-for-a-zone-patch-dns-record" -> api.save(command.scope.zoneId, command.recordId, command.draft)
-            else -> api.delete(command.scope.zoneId, command.recordId.orEmpty())
+            DnsOperationLifecycle.ACTION_CREATE -> save(command.scope.zoneId, null, command.draft)
+            DnsOperationLifecycle.ACTION_PATCH -> save(command.scope.zoneId, command.recordId ?: throw invalidInputFailure(), command.draft)
+            DnsOperationLifecycle.ACTION_DELETE -> delete(command.scope.zoneId, command.recordId ?: throw invalidInputFailure())
+            else -> throw invalidInputFailure()
         }
-        // The old Unit API cannot express accepted or partial results: information is
-        // lost, so this is Unknown and never completion.
         return ExecutionReceipt.Unknown()
     }
 }

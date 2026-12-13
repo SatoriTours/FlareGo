@@ -529,8 +529,7 @@ class AppOperationRuntime(
                 val observed=com.flarego.core.application.validateDns(Domain(scope.zoneId,owner.name,owner.status,scope.connectionId),
                     DnsDraft(type,dnsText(raw,"name"),content,ttl,proxy,priority))
                 Reconciliation.Matched(fingerprint.sha256(CanonicalJson.encode(dnsDesired(live.connection.id,id,observed))))
-            } catch(cancelled:CancellationException) { throw cancelled }
-            catch(_:Exception) { Reconciliation.StillUnknown }
+            } catch (failure: Exception) { dnsReconciliationFailure(failure) }
             guard();evidence
         }
     }

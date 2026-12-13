@@ -1,5 +1,9 @@
 package com.flarego.core.cloudflare
 
+import com.flarego.core.application.operations.DnsOperationLifecycle
+import com.flarego.core.application.operations.DnsReceiptSource
+import com.flarego.core.application.operations.DnsWriteCommand
+import com.flarego.core.application.operations.ExecutionReceipt
 import com.flarego.core.cloudflare.protocol.ActionSemantics
 import com.flarego.core.cloudflare.protocol.CloudflareGateway
 import com.flarego.core.cloudflare.protocol.PageMetadata
@@ -25,7 +29,7 @@ class CloudflareSession(
     private val connection: Connection,
     private val transport: HttpTransport,
     private val gateway: CloudflareGateway = CloudflareGateway(transport),
-) : CloudSession {
+) : CloudSession, DnsReceiptSource {
     private val accountPath = "/accounts/${encodePath(connection.accountId)}"
 
     suspend fun verifyAccount() {
@@ -38,6 +42,7 @@ class CloudflareSession(
         path: String,
         body: String? = null,
         label: String,
+        beforeDispatch: (() -> Unit)? = null,
     ): JsonObject {
         val policy =
             gateway.policyOf(actionKey)
@@ -45,7 +50,7 @@ class CloudflareSession(
         val writing = policy.semantics == ActionSemantics.WRITE
         val response =
             try {
-                gateway.send(actionKey, HttpRequest(method, path, body))
+                gateway.send(actionKey, HttpRequest(method, path, body), beforeDispatch)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: CloudFailure) {
@@ -233,7 +238,37 @@ class CloudflareSession(
                 )
             }
 
-    override suspend fun save(zoneId: String, recordId: String?, draft: DnsDraft) {
+    // The legacy API has no completion proof. It can only prove a local refusal
+    // before dispatch; even a successful HTTP response still needs reconciliation.
+    override suspend fun write(command: DnsWriteCommand, beforeSend: () -> Unit): ExecutionReceipt {
+        ScopeGuard.requireOwned(command.scope, connection)
+        var dispatched = false
+        val guard = {
+            if (dispatched) throw invalidInputFailure()
+            beforeSend()
+            dispatched = true
+        }
+        val zone = command.scope.zoneId
+        val id = command.recordId
+        try {
+            when (command.actionKey) {
+                DnsOperationLifecycle.ACTION_CREATE -> {
+                    if (id != null) throw invalidInputFailure()
+                    save(zone, null, command.draft, guard)
+                }
+                DnsOperationLifecycle.ACTION_PATCH -> save(zone, id ?: throw invalidInputFailure(), command.draft, guard)
+                DnsOperationLifecycle.ACTION_DELETE -> delete(zone, id ?: throw invalidInputFailure(), guard)
+                else -> throw invalidInputFailure()
+            }
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { if (!dispatched) return ExecutionReceipt.NotDispatched() }
+        return ExecutionReceipt.Unknown()
+    }
+
+    override suspend fun save(zoneId: String, recordId: String?, draft: DnsDraft) =
+        save(zoneId, recordId, draft) {}
+
+    private suspend fun save(zoneId: String, recordId: String?, draft: DnsDraft, beforeDispatch: () -> Unit) {
         val payload = buildJsonObject {
             put("type", draft.type)
             put("name", draft.name)
@@ -250,16 +285,18 @@ class CloudflareSession(
             if (recordId == null) "dns-records-for-a-zone-create-dns-record" else "dns-records-for-a-zone-patch-dns-record",
             path,
             payload.toString(),
-            "DNS 写入",
+            "DNS 写入", beforeDispatch,
         )
     }
 
-    override suspend fun delete(zoneId: String, recordId: String) {
+    override suspend fun delete(zoneId: String, recordId: String) = delete(zoneId, recordId) {}
+
+    private suspend fun delete(zoneId: String, recordId: String, beforeDispatch: () -> Unit) {
         request(
             "DELETE",
             "dns-records-for-a-zone-delete-dns-record",
             "/zones/${encodePath(zoneId)}/dns_records/${encodePath(recordId)}",
-            label = "DNS 删除",
+            label = "DNS 删除", beforeDispatch = beforeDispatch,
         )
     }
 

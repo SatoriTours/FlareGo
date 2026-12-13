@@ -914,7 +914,7 @@ class AppControllerTest {
     }
 
     /** A test session that counts, signals and can gate the typed write it receives. */
-    private class CountingSession(private val base: CloudSession) : CloudSession by base {
+    private class CountingSession(private val base: CloudSession) : CloudSession by base, InMemoryDnsSession {
         private val lock = Any()
         private var saves = 0
         private var deletes = 0

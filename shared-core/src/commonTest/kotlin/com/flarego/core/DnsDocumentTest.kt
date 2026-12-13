@@ -43,6 +43,15 @@ class DnsDocumentTest {
         "URI" to """{"data":{"target":"http://example.com/example.html","weight":20},"priority":10}""",
     )
 
+    @Test fun providerLocksAndExplicitReadOnlyZonesNeverOfferSingleRecordEdits() {
+        val scope = ZoneScope(AccountScope("c", "a"), "z")
+        val locked = dnsRecordView(DnsRecordDocument("r", scope,
+            obj("""{"name":"example.com","type":"A","content":"192.0.2.1","locked":true}""")))
+        assertNotNull(locked.readOnlyReason)
+        assertTrue(dnsReadOnly(obj("""{"permissions":["#dns_records:read","#zone:edit"]}""")))
+        assertFalse(dnsReadOnly(obj("""{"permissions":["#dns_records:read","#dns_records:edit"]}""")))
+    }
+
     @Test fun all21OfficialShapesValidateForCreateAndReplace() {
         assertEquals(21, DnsSchemas.types.size)
         assertEquals(fixtures.keys, DnsSchemas.types)

@@ -1,5 +1,6 @@
 package com.flarego.core.demo
 
+import com.flarego.core.application.operations.InMemoryDnsSession
 import com.flarego.core.model.*
 import com.flarego.core.ports.*
 
@@ -9,7 +10,7 @@ val demoConnections =
         Connection("demo-sandbox", "Dev sandbox · 演示", "sandbox", true),
     )
 
-class DemoSession(private val connection: Connection) : CloudSession {
+class DemoSession(private val connection: Connection) : InMemoryDnsSession {
     private val records = mutableMapOf<String, MutableList<DnsRecord>>()
 
     override suspend fun inventory(): Inventory {

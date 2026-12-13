@@ -55,7 +55,7 @@ fun D1BrowserHost(browser: D1Browser, account: AccountScope?, backEnabled: Boole
         item { com.flarego.ui.ReadStatus(state.observedAtMs,state.fromCache,state.loading) }
         state.error?.let { item { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("d1-error")) } }
         state.notice?.let { item { Text(it, Modifier.testTag("d1-notice")) } }
-        if ((state.loading && state.observedAtMs==null) || state.writing) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+        if (state.writing) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
         if (state.database == null) {
             if (showDirectorySearch) item {
                 OutlinedTextField(state.filter, browser::filterName,

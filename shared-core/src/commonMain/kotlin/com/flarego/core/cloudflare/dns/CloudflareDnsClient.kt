@@ -86,6 +86,7 @@ class CloudflareDnsClient private constructor(
         ScopeGuard.requireOwned(action.scope, connection)
         val owner = zone(action.scope)
         val observed = action.recordId?.let { readRecord(action.scope, it, owner.name) }
+        if (observed != null) requireDnsUnlocked(observed.raw)
         val validated = action.input?.let { dnsWriteInput(owner.name, observed, it, action.mode, constraints(action.scope), allowNoop = guarded) }
         val payload = validated?.let {
             if (action.mode != DnsWriteMode.PATCH) dnsPayload(it)
@@ -98,11 +99,16 @@ class CloudflareDnsClient private constructor(
         }
         val method = when (action.mode) { DnsWriteMode.CREATE -> "POST"; DnsWriteMode.PATCH -> "PATCH"; DnsWriteMode.REPLACE -> "PUT"; DnsWriteMode.DELETE -> "DELETE" }
         val request = HttpRequest(method, action.recordId?.let { locator(action.scope, it) } ?: collection(action.scope), payload?.toString())
-        // No suspension, session acquisition, ownership read or product callback
-        // intervenes between this bound guard and the actual gateway send.
-        beforeSend(observed)
+        var dispatched = false
         return try {
-            val response = gateway.send(dnsActionKey(action.mode), request)
+            val response = gateway.send(dnsActionKey(action.mode), request) {
+                // Token resolution and IO dispatch may suspend. The typed guard and
+                // its single-use permit belong at the last synchronous boundary.
+                if (dispatched) throw invalidInputFailure()
+                beforeSend(observed)
+                dispatched = true
+            }
+            if (!dispatched) throw invalidInputFailure()
             val root = ResponseDecoders.envelope(response, writing = true)
             if (root["success"] != JsonPrimitive(true) || response.status == 202) throw dnsUnknown()
             val result = root["result"] as? JsonObject ?: throw dnsUnknown()
@@ -121,7 +127,10 @@ class CloudflareDnsClient private constructor(
                 Result(actual, ExecutionReceipt.Completed())
             }
         } catch (cancelled: CancellationException) { throw cancelled }
-        catch (_: Exception) { Result(null, ExecutionReceipt.Unknown()) }
+        catch (failure: Exception) {
+            if (!dispatched) throw failure
+            Result(null, ExecutionReceipt.Unknown())
+        }
     }
     private suspend fun readRecord(scope: ZoneScope, id: String, zoneName: String): DnsRecordDocument {
         val root = readEnvelope(gateway, "dns-records-for-a-zone-dns-record-details", locator(scope, id))

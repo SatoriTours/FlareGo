@@ -16,7 +16,7 @@ internal fun readStatusText(fromCache: Boolean, loading: Boolean, time: String) 
 
 @Composable
 fun ReadStatus(observedAtMs: Long?, fromCache: Boolean, loading: Boolean, modifier: Modifier = Modifier) {
-    if (observedAtMs == null || (!fromCache && !loading)) return
+    if (observedAtMs == null || !fromCache) return
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -29,12 +29,12 @@ fun ReadStatus(observedAtMs: Long?, fromCache: Boolean, loading: Boolean, modifi
             Modifier
                 .size(6.dp)
                 .background(
-                    if (loading) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary,
+                    MaterialTheme.colorScheme.primary,
                     CircleShape,
                 )
         )
         Text(
-            readStatusText(fromCache, loading, observationTime(observedAtMs)),
+            readStatusText(fromCache, false, observationTime(observedAtMs)),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,

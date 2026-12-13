@@ -72,10 +72,7 @@ fun R2BrowserHost(
         state.buckets.editingBucketName != null)) {
         if (onBack != null) onBack() else browser.backWithinWorkspace()
     }
-    if (openingRecent && state.objects == null) {
-        LinearProgressIndicator(Modifier.fillMaxWidth())
-        return
-    }
+    if (openingRecent && state.objects == null) return
     if (cState.open) {
         // The batch C surface takes over the route while it is open (its own back button closes it).
         R2CScreen(browser.c, cState, account?.accountId ?: "-")

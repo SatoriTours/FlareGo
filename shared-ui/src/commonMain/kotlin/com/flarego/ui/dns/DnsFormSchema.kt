@@ -6,8 +6,57 @@ import kotlinx.serialization.json.*
 internal data class DnsFormField(val path: String, val kind: String, val choices: List<String>)
 
 internal fun dnsFieldLabel(path: String, type: String): String = when (path) {
-    "content" -> if (type == "TXT") "TXT 内容" else "记录内容"
+    "content" -> when (type) {
+        "A" -> "IPv4 地址"
+        "AAAA" -> "IPv6 地址"
+        "CNAME" -> "目标域名"
+        "MX" -> "邮件服务器"
+        "TXT" -> "TXT 内容"
+        else -> "记录内容"
+    }
+    "name" -> "主机名"
+    "type" -> "记录类型"
+    "proxied" -> "Cloudflare 代理"
     "ttl" -> "TTL（秒）"
+    "tags" -> "标签"
+    "private_routing" -> "专用路由"
+    "settings.ipv4_only" -> "仅 IPv4"
+    "settings.ipv6_only" -> "仅 IPv6"
+    "settings.flatten_cname" -> "CNAME 扁平化"
+    "settings" -> "解析设置"
+    "deleted" -> "删除记录"
+    "data" -> "记录数据"
+    "data.target" -> "目标"
+    "data.value" -> "值"
+    "data.tag" -> "属性标记"
+    "data.flags" -> "标志"
+    "data.algorithm" -> "算法"
+    "data.key_tag" -> "密钥标记"
+    "data.public_key" -> "公钥"
+    "data.certificate" -> "证书"
+    "data.type" -> "证书类型"
+    "data.usage" -> "证书用途"
+    "data.selector" -> "选择器"
+    "data.matching_type" -> "匹配方式"
+    "data.digest_type" -> "摘要类型"
+    "data.digest" -> "摘要"
+    "data.fingerprint" -> "指纹"
+    "data.protocol" -> "协议"
+    "data.regex" -> "正则表达式"
+    "data.replacement" -> "替换目标"
+    "data.service" -> "服务"
+    "data.altitude" -> "海拔"
+    "data.size" -> "尺寸"
+    "data.precision_horz" -> "水平精度"
+    "data.precision_vert" -> "垂直精度"
+    "data.lat_degrees" -> "纬度（度）"
+    "data.lat_minutes" -> "纬度（分）"
+    "data.lat_seconds" -> "纬度（秒）"
+    "data.lat_direction" -> "纬度方向"
+    "data.long_degrees" -> "经度（度）"
+    "data.long_minutes" -> "经度（分）"
+    "data.long_seconds" -> "经度（秒）"
+    "data.long_direction" -> "经度方向"
     "priority", "data.priority" -> "优先级"
     "data.port" -> "端口"
     "data.weight" -> "权重"
@@ -106,7 +155,7 @@ internal fun DnsFormDraft.payload(specs: List<DnsFormField>, complete: Boolean):
             }
             "array" -> if (text.isBlank()) null else {
                 val array = try { Json.parseToJsonElement(text) as? JsonArray } catch (_: Exception) { null }
-                require(array != null) { "$path 请输入 JSON 数组" }
+                require(array != null) { "${dnsFieldLabel(path, type)}请输入 JSON 数组" }
                 array
             }
             else -> error("字段 $path 暂不支持编辑")

@@ -1,5 +1,6 @@
 package com.flarego.core.cloudflare.protocol
 
+import com.flarego.core.application.dns.DNS_WRITE_KEYS
 import com.flarego.core.cloudflare.HttpBody
 import com.flarego.core.cloudflare.HttpRequest
 import com.flarego.core.cloudflare.HttpResponse
@@ -48,8 +49,10 @@ class CloudflareGateway(
         // with its fixed value. A GET/other route or any other value is refused before the wire.
         if (!isCatalogCheckHeaderAdmitted(actionKey, request.method, request.headers)) throw policyMismatch()
         val policy = registration.policy
-        // Financial registration is never handed to a transport which cannot guard the actual send.
-        if (actionKey == "registrar-domain-registration-create") {
+        // Only the reviewed single-record routes and financial registration have a
+        // dispatch callback. Never downgrade either to execute(), or retry a write.
+        if (actionKey in DNS_WRITE_KEYS && registration != ActionPolicies.registry.registration(actionKey)) throw policyMismatch()
+        if (actionKey == "registrar-domain-registration-create" || actionKey in DNS_WRITE_KEYS) {
             val guarded = transport as? com.flarego.core.cloudflare.DispatchGuardedTransport ?: throw policyMismatch()
             return guarded.executeAtDispatch(request, beforeDispatch ?: throw policyMismatch())
         }

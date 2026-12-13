@@ -65,7 +65,7 @@ fun OverviewScreen(
         val largeText = LocalDensity.current.fontScale >= 1.5f
         val columns = if (maxWidth < 340.dp || largeText) 2 else 3
         val compactViewport = maxHeight < 500.dp && !largeText
-        PullToRefreshBox(isRefreshing = loading, onRefresh = { if (!loading) refreshAll() }) {
+        PullToRefreshBox(isRefreshing = loading, indicator = {}, onRefresh = { if (!loading) refreshAll() }) {
             LazyColumn(Modifier.fillMaxSize().background(homeResourcesColor()).testTag("overview-list")) {
                 item {
                     Column(Modifier.fillMaxWidth().background(colors.surface).padding(horizontal = 20.dp)
@@ -141,9 +141,6 @@ fun OverviewScreen(
                         repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
                     }
                 }
-                if (loading && readable.isNotEmpty()) item {
-                    Muted("已完成 ${readable.values.count { !it.loading }}/${readable.size} 项读取", Modifier.padding(16.dp))
-                }
                 if (failures.isNotEmpty()) item {
                     val succeeded = readable.values.count { !it.loading && it.error == null && it.observedAtMs != null }
                     Muted(if (loading) "${failures.size} 项未能读取" else "读取完成：$succeeded 项成功，${failures.size} 项失败",
@@ -214,19 +211,19 @@ internal fun ProductKey.overviewLabel(): String = when (this) {
 private fun overviewLoadedCount(state: AppState, product: ProductKey): String {
     if (state.productLoading) {
         if (product !in state.supportedProducts) return "当前授权方案未支持"
-        val loaded = state.products[product] ?: return "未加载"
+        val loaded = state.products[product] ?: return ""
         if (loaded.observedAtMs == null) return when {
-            loaded.loading -> "读取中"
+            loaded.loading -> ""
             loaded.error != null -> "读取失败"
-            else -> "未加载"
+            else -> ""
         }
         val count = "${loaded.content.count()}${if (loaded.allPagesLoaded) "" else "+"}"
         return when {
-            loaded.loading -> "$count · 更新中"
             loaded.error != null -> "$count · 更新失败"
             else -> count
         }
     }
+    if (state.loading && state.inventory.domains.isEmpty() && state.inventory.resources.isEmpty()) return ""
     return if (product == ProductKey.ZONES) state.inventory.domains.size.toString()
     else state.inventory.resources.count { it.kind.product() == product }.toString()
 }
@@ -380,7 +377,6 @@ fun DnsScreen(state: AppState, query: String, edit: (DnsRecord) -> Unit) {
                 Pill(if (query.isBlank()) "${records.size} 条" else "${records.size} / ${state.dns.size} 条")
             }
         }
-        if (state.dnsLoading) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
         if (records.isEmpty() && !state.dnsLoading)
             item { EmptyState(if (query.isBlank()) "暂无解析记录" else "没有匹配的解析记录",
                 if (query.isBlank()) "点击标题栏右侧 + 添加；读取失败可刷新重试" else "尝试其他关键词或清空搜索") }
@@ -552,7 +548,6 @@ fun BillingScreen(state: AppState, openConsole: () -> Unit) {
             DirectoryHeading(if (state.selected?.demo == true) "账单历史 · 示例" else BillingSource.USER_HISTORY_LEGACY.title)
         }
         billing?.notice?.let { item { Notice(it) } }
-        if (state.loading) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
         if (bills.isEmpty() && !state.loading) item {
             DirectoryGroup { CompactListRow("暂无可用账单", showDivider = false) }
             DirectoryHeading("用户级旧接口需要额外的用户级只读权限。", Modifier.padding(top = 8.dp))
